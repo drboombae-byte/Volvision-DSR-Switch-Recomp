@@ -21,19 +21,21 @@ Package `com.dsr.volyre.vision`.
 Opening the app shows a boot screen (the game does **not** start by itself). From there:
 
 - **PLAY** — starts the game (it runs in its own process; backing out returns to the launcher).
-- **GRAPHICS** — resolution (720p handheld / 1080p docked), frame rate cap (30 / 45 / 60), gamma, exposure,
+- **GRAPHICS** — quality preset (very low to ultra: texture quality + filtering), display mode (original 16:9 / 21:9 /
+  stretch), texture quality, anisotropic filtering, scaling filter, resolution (720p handheld / 1080p docked), frame rate cap (30 / 45 / 60), gamma, exposure,
   frame presentation mode (mailbox / fifo / fifo relaxed / immediate), async shader compiling, threaded rendering,
   performance cores, render thread pinning, audio smoothing.
 - **CONTROLS** — on-screen touch controls (on/off, opacity, size) and the controller A/B layout.
 - **DRIVER** — system Vulkan driver or a custom driver (see below).
 - **GAME FILES** — shows whether the game was found, lets you pick any game folder.
-- **SETTINGS** — launcher music on/off (top of the list), full screen, intro video on/off, FPS counter and FPS lock.
+- **SETTINGS** — launcher music on/off (top of the list), full screen, FPS counter and FPS lock.
 - **CREDITS** — credits, links, music credit and a build check (official / re-signed).
 
-The website link **www.volvisionmods.com** sits under the logo on the left. When the app starts it plays
-`Download/intro.mp4` (16:9, aspect ratio kept; "TAP TO SKIP" appears after 5 seconds; skipped silently when the file is
-missing) and then loops `Download/dsrbgm.opus` in the launcher only. The music pauses when the app is minimised and never
-plays during the game. A copy of either file placed in `android/app/src/main/assets/` is used when the Download file is absent.
+The website link **www.volvisionmods.com** sits under the logo on the left. When the app starts it always plays the intro video
+(`android/app/src/main/assets/intro.mp4`, packed uncompressed in the APK and streamed from it; 16:9 with the aspect ratio kept;
+"TAP TO SKIP" appears after 5 seconds; there is no option to turn it off). Without the file in a build, the launcher just
+opens. It then loops `dsrbgm.opus` in the launcher only. The music pauses when the app is minimised and never plays during
+the game. A copy of either file placed in `android/app/src/main/assets/` is used when the Download file is absent.
 
 All options are saved to `Download/DSRNative/settings.txt` (you can still edit the file by hand).
 
@@ -58,6 +60,22 @@ change its size and opacity, then SAVE (stored as `touch_layout` in settings.txt
 The FPS counter has position, size, colour, opacity, text style, background and refresh options (`fps_*` in settings.txt),
 all settable in the launcher and in game. **FPS lock** offers 30 / 45 / 60 only: the game's frame timing in this port cannot
 run faster, so 90 / 120 / unlimited are not offered. The lock is read when the game starts.
+
+## Graphics presets, display modes, camera
+
+- **Quality presets** set texture quality (a mip LOD bias added to every sampler: 1.5 very low … 0 high, -0.25 ultra) and
+  anisotropic filtering (off / 2x … 16x) in the renderer; both can also be set one by one. Resolution stays a separate choice.
+- **Display mode**: *original 16:9* (default, never stretched), *21:9 (stretched)* and *stretch to fill*. The game only
+  draws 16:9, so the last two scale the finished picture; a real ultrawide view needs the game's camera projection and UI
+  patched, which is not done. It can be changed from the pause menu while playing.
+- **Touch camera**: a swipe turns the camera by finger speed (like a trackpad) and stops when the finger stops; sensitivity,
+  horizontal / vertical sensitivity, smoothing and inversion are in CONTROLS and in the pause menu.
+- **Not offered, on purpose**: render scale and shadow quality (the game picks its own render resolution and shadow
+  settings from the 720p / 1080p mode), frame generation and FSR (the renderer ends in a plain image blit with no motion
+  vectors; adding either would need new compute pipelines and would add input latency), and cheats (they need memory
+  addresses of this game build, which the project does not contain).
+- **1080p diagnostics**: the log now lists every big render target the game creates (`render target WxH ...`), so a 1080p log
+  shows which targets exist and whether any failed to create.
 
 ## Screen
 

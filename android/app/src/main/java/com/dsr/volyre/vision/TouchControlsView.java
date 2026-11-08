@@ -75,9 +75,21 @@ final class TouchControlsView extends View {
     // left stick
     private float stickCx, stickCy, stickR, stickDx, stickDy;
     private int stickPointer = NONE;
-    // camera drag (anchor follows the finger when it goes beyond the radius)
-    private float camAx, camAy, camDx, camDy, camR;
+    // Camera: the finger's speed turns the camera (a swipe works like a mouse / trackpad), not its distance from a
+    // fixed anchor. camOutX / camOutY (-1..1) are what the right stick reports.
+    private float camLastX, camLastY, camVx, camVy, camOutX, camOutY;
+    private long camLastEvent;
     private int camPointer = NONE;
+    private float camSensX = 1f, camSensY = 1f;
+    private boolean camSmooth = false, camInvX = false, camInvY = false;
+    private int aspectMode = 0;  // display mode: 0 = 16:9 fit, 1 = 21:9 box, 2 = whole screen
+    private final Runnable camTick = new Runnable() {
+        @Override
+        public void run() {
+            updateCamera();
+            if (camPointer != NONE || camOutX != 0f || camOutY != 0f) postOnAnimation(this);
+        }
+    };
     private float unit;
 
     private int safeL, safeT, safeR, safeB;
@@ -101,6 +113,22 @@ final class TouchControlsView extends View {
 
     void setListener(Listener l) {
         listener = l;
+    }
+
+    /** Camera settings: sensitivities are multipliers (1 = default). */
+    void setCamera(float sens, float sensX, float sensY, boolean smooth, boolean invX, boolean invY) {
+        camSensX = sens * sensX;
+        camSensY = sens * sensY;
+        camSmooth = smooth;
+        camInvX = invX;
+        camInvY = invY;
+    }
+
+    /** Shape of the game picture for the editor outline (the presenter's display mode). */
+    void setAspectMode(int m) {
+        aspectMode = m;
+        resolve();
+        invalidate();
     }
 
     // ---- state ------------------------------------------------------------------------------------
@@ -143,7 +171,8 @@ final class TouchControlsView extends View {
     void releaseAll() {
         for (int i = 0; i < MAX_POINTERS; i++) owner[i] = NONE;
         stickPointer = camPointer = NONE;
-        stickDx = stickDy = camDx = camDy = 0;
+        stickDx = stickDy = 0;
+        camVx = camVy = camOutX = camOutY = 0;
         publish();
         invalidate();
     }
@@ -171,7 +200,6 @@ final class TouchControlsView extends View {
         def("L3", 6.2f * u, 9.0f * u, 0.6f * u);
         def("R3", w - 6.4f * u, 9.0f * u, 0.6f * u);
         def("STICK", 3.3f * u, 7.6f * u, 1.9f * u);
-        camR = 2.0f * u;
         resolve();
     }
 
@@ -200,10 +228,14 @@ final class TouchControlsView extends View {
         // The 16:9 game picture, fitted and centred like the native presenter does.
         final float cl = fullscreenArea ? 0 : safeL, ct = fullscreenArea ? 0 : safeT;
         final float cw = w - (fullscreenArea ? 0 : safeL + safeR), ch = h - (fullscreenArea ? 0 : safeT + safeB);
-        float gw = cw, gh = cw * 9f / 16f;
-        if (gh > ch) {
+        final float ar = aspectMode == 1 ? 21f / 9f : 16f / 9f;
+        float gw = cw, gh = cw / ar;
+        if (aspectMode == 2) {
+            gw = cw;
             gh = ch;
-            gw = ch * 16f / 9f;
+        } else if (gh > ch) {
+            gh = ch;
+            gw = ch * ar;
         }
         gameRect.set(cl + (cw - gw) / 2f, ct + (ch - gh) / 2f, cl + (cw + gw) / 2f, ct + (ch + gh) / 2f);
     }
@@ -407,9 +439,12 @@ final class TouchControlsView extends View {
         } else if (camPointer == NONE && x > getWidth() * 0.28f) {
             owner[id] = CAMERA;
             camPointer = id;
-            camAx = x;
-            camAy = y;
-            camDx = camDy = 0;
+            camLastX = x;
+            camLastY = y;
+            camLastEvent = android.os.SystemClock.uptimeMillis();
+            camVx = camVy = 0;
+            removeCallbacks(camTick);
+            postOnAnimation(camTick);
         }
     }
 
@@ -418,16 +453,17 @@ final class TouchControlsView extends View {
         if (owner[id] == STICK) {
             moveStick(x, y);
         } else if (owner[id] == CAMERA) {
-            float dx = x - camAx, dy = y - camAy;
-            float d = (float) Math.hypot(dx, dy);
-            if (d > camR) {  // drag the anchor along so the camera can keep turning
-                camAx += dx / d * (d - camR);
-                camAy += dy / d * (d - camR);
-                dx = x - camAx;
-                dy = y - camAy;
+            // finger speed in "units per second" (unit = a tenth of the short screen side), from the movement since
+            // the last event; the per-frame tick turns it into stick values
+            final long now = android.os.SystemClock.uptimeMillis();
+            final float dt = Math.max(4, Math.min(50, now - camLastEvent)) / 1000f;
+            if (x != camLastX || y != camLastY) {
+                camVx = (x - camLastX) / unit / dt;
+                camVy = (y - camLastY) / unit / dt;
+                camLastEvent = now;
             }
-            camDx = dx / camR;
-            camDy = dy / camR;
+            camLastX = x;
+            camLastY = y;
         } else if (owner[id] >= 0 && owner[id] < buttons.length) {
             owner[id] = hitButton(x, y);  // sliding from one button to the next works
         }
@@ -440,7 +476,7 @@ final class TouchControlsView extends View {
             stickDx = stickDy = 0;
         } else if (owner[id] == CAMERA) {
             camPointer = NONE;
-            camDx = camDy = 0;
+            camVx = camVy = 0;  // lifting the finger stops the camera at once
         }
         owner[id] = NONE;
     }
@@ -454,6 +490,41 @@ final class TouchControlsView extends View {
         }
         stickDx = dx;
         stickDy = dy;
+    }
+
+    /** Full stick deflection at this finger speed (units per second) with sensitivity 1: about a screen height per second. */
+    private static final float FULL_SPEED = 10f;
+
+    private static float camCurve(float v) {
+        float m = Math.min(1f, Math.abs(v));
+        if (m < 0.01f) return 0f;
+        m = 0.16f + 0.84f * m;  // start above the game's own stick dead zone so even slow swipes move the camera
+        return Math.signum(v) * m;
+    }
+
+    /** Runs once per display frame while the camera is in use: stops when the finger stops, smooths when asked. */
+    private void updateCamera() {
+        final boolean fresh = android.os.SystemClock.uptimeMillis() - camLastEvent < 32;  // between two touch events: hold
+        float tx = fresh && camPointer != NONE ? camVx / FULL_SPEED * camSensX : 0f;
+        float ty = fresh && camPointer != NONE ? camVy / FULL_SPEED * camSensY : 0f;
+        tx = camCurve(tx);
+        ty = camCurve(ty);
+        if (camInvX) tx = -tx;
+        if (camInvY) ty = -ty;
+        if (camSmooth) {
+            camOutX += (tx - camOutX) * 0.35f;
+            camOutY += (ty - camOutY) * 0.35f;
+            if (Math.abs(camOutX) < 0.02f && tx == 0f) camOutX = 0f;
+            if (Math.abs(camOutY) < 0.02f && ty == 0f) camOutY = 0f;
+        } else {
+            camOutX = tx;
+            camOutY = ty;
+        }
+        publish();
+    }
+
+    private static int camAxis(float v) {
+        return Math.round(Math.max(-1f, Math.min(1f, v)) * 32767f);
     }
 
     private static int axis(float v) {
@@ -470,11 +541,11 @@ final class TouchControlsView extends View {
             for (int i = 0; i < MAX_POINTERS; i++)
                 if (owner[i] >= 0 && owner[i] < buttons.length) buttons[owner[i]].down = true;
         for (Btn b : buttons) if (b.down) mask |= b.mask;
-        final boolean live = shown && !editing && stickR > 0 && camR > 0;
+        final boolean live = shown && !editing && stickR > 0;
         GameActivity.sTouchLX = live ? axis(stickDx / stickR) : 0;
         GameActivity.sTouchLY = live ? -axis(stickDy / stickR) : 0;
-        GameActivity.sTouchRX = live ? axis(camDx) : 0;
-        GameActivity.sTouchRY = live ? -axis(camDy) : 0;
+        GameActivity.sTouchRX = live ? camAxis(camOutX) : 0;
+        GameActivity.sTouchRY = live ? -camAxis(camOutY) : 0;
         GameActivity.sTouchButtons = mask;
     }
 

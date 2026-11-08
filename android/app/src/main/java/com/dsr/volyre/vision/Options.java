@@ -30,6 +30,30 @@ final class Options {
     static final String[] TOUCH_SCALE = {"80", "100", "115", "130"};
     static final String[] TOUCH_SCALE_SHOWN = {"80%", "100%", "115%", "130%"};
 
+    static final String[] DISPLAY = {"fit", "ultrawide", "stretch"};
+    static final String[] DISPLAY_SHOWN = {"ORIGINAL 16:9", "21:9 (STRETCHED)", "STRETCH TO FILL"};
+
+    // Graphics presets: each sets texture quality (tex_bias), filtering (aniso) and the scaling filter together.
+    static final String[] QUALITY = {"verylow", "low", "medium", "high", "ultra"};
+    static final String[] QUALITY_SHOWN = {"VERY LOW", "LOW", "MEDIUM", "HIGH", "ULTRA"};
+    static final String[] QUALITY_BIAS = {"1.50", "1.00", "0.50", "0.00", "-0.25"};
+    static final String[] QUALITY_ANISO = {"1", "2", "4", "8", "16"};
+
+    static final String[] TEX_BIAS = QUALITY_BIAS, TEX_BIAS_SHOWN = QUALITY_SHOWN;
+    static final String[] ANISO = {"0", "1", "2", "4", "8", "16"};
+    static final String[] ANISO_SHOWN = {"AS GAME", "OFF", "2X", "4X", "8X", "16X"};
+    static final String[] SCALE_FILTER = {"linear", "nearest"}, SCALE_FILTER_SHOWN = {"SMOOTH", "SHARP (NEAREST)"};
+
+    static final String[] CAM_SENS = {"50", "75", "100", "150", "200", "300"};
+    static final String[] CAM_SENS_SHOWN = {"50%", "75%", "100%", "150%", "200%", "300%"};
+
+    /** Name of the preset the current texture / filtering options match, or null (custom). */
+    static String matchingPreset(Config c) {
+        for (int i = 0; i < QUALITY.length; i++)
+            if (QUALITY_BIAS[i].equals(c.get("tex_bias")) && QUALITY_ANISO[i].equals(c.get("aniso"))) return QUALITY[i];
+        return null;
+    }
+
     static int colorOf(String name) {
         for (int i = 0; i < FPS_COLOR.length; i++) if (FPS_COLOR[i].equals(name)) return FPS_COLOR_RGB[i];
         return FPS_COLOR_RGB[0];

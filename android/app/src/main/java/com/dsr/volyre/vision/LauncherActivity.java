@@ -179,16 +179,15 @@ public class LauncherActivity extends Activity {
     private void startIntro() {
         if (sIntroShown) return;
         sIntroShown = true;  // never twice in one session, whatever happens next
-        if (!cfg.getBool("intro")) {
-            return;
-        }
-        java.io.File f = null;
+        // The intro is part of the app and cannot be turned off. Without a video (a build made without it) the
+        // launcher simply opens.
+        boolean have = false;
         try {
-            f = IntroView.locate(this);
+            have = IntroView.available(this);
         } catch (RuntimeException ignored) {
         }
-        if (f == null) return;  // no intro.mp4 / no file access: straight to the launcher
-        intro = new IntroView(this, f, () -> {
+        if (!have) return;
+        intro = new IntroView(this, () -> {
             root.removeView(intro);
             intro = null;
             music.setPlaying(cfg.getBool("music"));
@@ -406,6 +405,11 @@ public class LauncherActivity extends Activity {
         screen = 1;
         LinearLayout c = panel("GRAPHICS");
         option(c, "RESOLUTION", "resolution", new String[] {"720", "1080"}, new String[] {"720P HANDHELD", "1080P DOCKED"});
+        presetRow(c);
+        option(c, "DISPLAY MODE", "display_mode", Options.DISPLAY, Options.DISPLAY_SHOWN);
+        option(c, "TEXTURE QUALITY", "tex_bias", Options.TEX_BIAS, Options.TEX_BIAS_SHOWN);
+        option(c, "FILTERING", "aniso", Options.ANISO, Options.ANISO_SHOWN);
+        option(c, "SCALING FILTER", "present_filter", Options.SCALE_FILTER, Options.SCALE_FILTER_SHOWN);
         option(c, "FRAME RATE", "fps", new String[] {"30", "45", "60"}, new String[] {"30", "45", "60"});
         option(c, "GAMMA", "gamma", new String[] {"1.00", "1.20", "1.40", "1.60"}, new String[] {"1.0", "1.2", "1.4", "1.6"});
         option(c, "EXPOSURE", "exposure", new String[] {"1.00", "1.20", "1.37", "1.60", "2.00"},
@@ -417,9 +421,26 @@ public class LauncherActivity extends Activity {
         option(c, "PERFORMANCE CORES", "fast_cores", ONOFF, ONOFF_SHOWN);
         option(c, "PIN RENDER THREAD", "pin_render_thread", ONOFF, ONOFF_SHOWN);
         option(c, "AUDIO SMOOTHING", "audio_smooth", ONOFF, ONOFF_SHOWN);
-        note(c, "1080P runs the game in its docked mode and is much heavier. Lower the frame rate cap for a steadier "
+        note(c, "QUALITY PRESET sets TEXTURE QUALITY and FILTERING together (resolution is chosen separately). The game draws "
+                + "in 16:9 only: 21:9 and STRETCH scale the finished picture, they do not widen the game's camera or menus. "
+                + "Render scale, shadow quality and frame generation are not offered: the game decides its own render "
+                + "resolution (720p / 1080p) and shadows, and this renderer has no frame generation. "
+                + "1080P runs the game in its docked mode and is much heavier. Lower the frame rate cap for a steadier "
                 + "image in heavy areas. Texture flicker and stutter in new areas is normal on the first run.");
         showPanel(c);
+    }
+
+    private void presetRow(LinearLayout c) {
+        final String cur = Options.matchingPreset(cfg);
+        int idx = cur == null ? -1 : java.util.Arrays.asList(Options.QUALITY).indexOf(cur);
+        final int next = (idx + 1) % Options.QUALITY.length;
+        c.addView(row("QUALITY PRESET", idx < 0 ? "CUSTOM" : Options.QUALITY_SHOWN[idx], GOLD, () -> {
+            cfg.set("tex_bias", Options.QUALITY_BIAS[next]);
+            cfg.set("aniso", Options.QUALITY_ANISO[next]);
+            cfg.set("quality", Options.QUALITY[next]);
+            cfg.save();
+            showGraphics();
+        }), new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void showControls() {
@@ -430,6 +451,12 @@ public class LauncherActivity extends Activity {
                 new String[] {"30%", "45%", "60%", "80%", "100%"});
         option(c, "SIZE", "touch_scale", new String[] {"80", "100", "115", "130"}, new String[] {"80%", "100%", "115%", "130%"});
         option(c, "HIDE WITH CONTROLLER", "touch_auto", Options.ONOFF, Options.ONOFF_SHOWN);
+        option(c, "CAMERA SENSITIVITY", "cam_sens", Options.CAM_SENS, Options.CAM_SENS_SHOWN);
+        option(c, "CAMERA HORIZONTAL", "cam_sens_x", Options.CAM_SENS, Options.CAM_SENS_SHOWN);
+        option(c, "CAMERA VERTICAL", "cam_sens_y", Options.CAM_SENS, Options.CAM_SENS_SHOWN);
+        option(c, "CAMERA SMOOTHING", "cam_smooth", Options.ONOFF, Options.ONOFF_SHOWN);
+        option(c, "INVERT CAMERA X", "cam_invert_x", Options.ONOFF, Options.ONOFF_SHOWN);
+        option(c, "INVERT CAMERA Y", "cam_invert_y", Options.ONOFF, Options.ONOFF_SHOWN);
         option(c, "CONTROLLER A / B", "face_buttons", new String[] {"label", "position"}, new String[] {"BY LABEL", "BY POSITION"});
         note(c, "Drag on empty screen space to move the camera. With a controller connected the on-screen controls hide by "
                 + "themselves (touch the screen to bring them back, press a controller button to hide them again). "
@@ -763,12 +790,10 @@ public class LauncherActivity extends Activity {
         });
         c.addView(holder[0], new LinearLayout.LayoutParams(-1, -2));
         option(c, "FULL SCREEN", "fullscreen", Options.ONOFF, Options.ONOFF_SHOWN);
-        option(c, "INTRO VIDEO", "intro", Options.ONOFF, Options.ONOFF_SHOWN);
         c.addView(row("FPS COUNTER AND FPS LOCK", "", GOLD, this::showFpsSettings), new LinearLayout.LayoutParams(-1, -2));
-        note(c, "FULL SCREEN draws under the camera cut-out and hides the system bars; the game picture always keeps its "
-                + "original 16:9 shape (it is never stretched). The game reads this when you press PLAY. Music plays only here "
-                + "in the launcher, never during the game. The intro plays Download/intro.mp4 and the music is "
-                + "Download/dsrbgm.opus.");
+        note(c, "FULL SCREEN draws under the camera cut-out and hides the system bars. It is read when you press PLAY. "
+                + "Picture shape (original 16:9, 21:9, stretch) is under GRAPHICS > DISPLAY MODE. Music plays only here in "
+                + "the launcher, never during the game. The intro video is part of the app.");
         showPanel(c);
         applyDisplayMode();
     }

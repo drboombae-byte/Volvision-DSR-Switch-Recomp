@@ -1146,10 +1146,22 @@ private:
         const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cmd_, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
         if (pj.src) {
-            // Fit the game's frame into the screen, keeping its aspect ratio.
+            // Display mode (settings display_mode): fit keeps the game's own aspect ratio (default); "ultrawide"
+            // fits a 21:9 box and stretches the picture into it; "stretch" fills the whole screen. The game
+            // renders 16:9 only, so the last two scale the finished picture: its camera and UI are not widened.
             const int dw = int(sc_extent_.width), dh = int(sc_extent_.height);
+            const int mode = dsr::GetRuntime().config.display_mode;
             int w = dw, h = int(int64_t(dw) * pj.sh / std::max(1, pj.sw));
-            if (h > dh) {
+            if (mode == 2) {
+                w = dw;
+                h = dh;
+            } else if (mode == 1) {
+                h = int(int64_t(dw) * 9 / 21);
+                if (h > dh) {
+                    h = dh;
+                    w = int(int64_t(dh) * 21 / 9);
+                }
+            } else if (h > dh) {
                 h = dh;
                 w = int(int64_t(dh) * pj.sw / std::max(1, pj.sh));
             }
@@ -1161,7 +1173,7 @@ private:
             blit.dstOffsets[0] = {x, y, 0};
             blit.dstOffsets[1] = {x + w, y + h, 1};
             vkCmdBlitImage(cmd_, pj.src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                           &blit, VK_FILTER_LINEAR);
+                           &blit, dsr::GetRuntime().config.present_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
         }
         CmdImageBarrier(cmd_, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         SubmitSlot(i, acquire_sem_, render_sem_);
@@ -1789,12 +1801,21 @@ private:
             return nullptr;
         }
         vkBindImageMemory(device_, img.image, img.memory, 0);
+        if (img.width >= 960 && (ci.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))) {
+            // 1080p diagnostics: each distinct big render target (size + format) is logged once, so a log shows which
+            // targets the game made at the chosen resolution and whether all of them were created.
+            const uint64_t key = (uint64_t(img.width) << 40) ^ (uint64_t(img.height) << 20) ^ uint64_t(img.nvn_format);
+            if (big_targets_logged_.insert(key).second && big_targets_logged_.size() <= 64)
+                LOGI(kTag, "render target %dx%d NVN format %d -> Vulkan %d (%d levels, %d layers, %s)", img.width, img.height,
+                     img.nvn_format, vf, img.levels, img.layers, IsDepthFormat(t.tex.format) ? "depth" : "colour");
+        }
         if (images_created_++ < 48)
             LOGI(kTag, "image %dx%d%s NVN format %d (target %d, %d levels, %d layers) -> Vulkan format %d", img.width,
                  img.height, img.depth > 1 ? "x3D" : "", img.nvn_format, img.target, img.levels, img.layers, vf);
         return &(images_[t.addr] = img);
     }
 
+    std::set<uint64_t> big_targets_logged_;
     void ResetPersistentSets() {
         if (!persist_pool_) return;
         Drain();
@@ -2054,12 +2075,26 @@ private:
             ci.minFilter = VK_FILTER_NEAREST;
             ci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
         }
-        ci.mipLodBias = s.lod_bias;
+        // TEXTURE QUALITY (settings tex_bias): a positive bias makes the GPU pick smaller mip levels.
+        ci.mipLodBias = std::clamp(s.lod_bias + dsr::GetRuntime().config.tex_lod_bias, -props_.limits.maxSamplerLodBias,
+                                   props_.limits.maxSamplerLodBias);
         ci.minLod = std::max(0.0f, s.lod_min);
         ci.maxLod = (s.min_filter <= 1) ? 0.25f : std::max(ci.minLod, std::min(s.lod_max, 16.0f));
         if (filterable && features_.samplerAnisotropy && s.max_anisotropy > 1.0f) {
             ci.anisotropyEnable = VK_TRUE;
             ci.maxAnisotropy = std::min(s.max_anisotropy, props_.limits.maxSamplerAnisotropy);
+        }
+        // FILTERING QUALITY (settings aniso): 1 = off, 2..16 = forced on every filtered sampler that mixes mip levels
+        // or texels (the game's own value is used when the setting is 0).
+        {
+            const int ao = dsr::GetRuntime().config.aniso_override;
+            if (ao == 1) {
+                ci.anisotropyEnable = VK_FALSE;
+            } else if (ao > 1 && filterable && features_.samplerAnisotropy && ci.minFilter == VK_FILTER_LINEAR &&
+                       !shadow && s.min_filter >= 2) {
+                ci.anisotropyEnable = VK_TRUE;
+                ci.maxAnisotropy = std::min(float(ao), props_.limits.maxSamplerAnisotropy);
+            }
         }
         if (shadow) {
             ci.compareEnable = VK_TRUE;

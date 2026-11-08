@@ -29,6 +29,11 @@ struct RuntimeConfig {
     bool fast_cores = true;  // keep the game's frame-critical threads off the efficiency cores
     bool record_thread = true;  // record Vulkan commands on a second thread (draw preparation stays on the render thread)
     bool pin_render_thread = false;  // keep the render thread on the fastest CPU core(s) (slower on 8 Gen 2: off)
+    // Display and texture options (settings.txt: display_mode, present_filter, aniso, tex_bias).
+    int display_mode = 0;         // 0 = fit (original 16:9, never stretched), 1 = 21:9 box (picture stretched), 2 = stretch to fill
+    bool present_linear = true;   // filter used when the game picture is scaled to the screen
+    int aniso_override = 0;       // 0 = as the game asks, 1 = force off, 2..16 = force that anisotropy on filtered samplers
+    float tex_lod_bias = 0.0f;    // added to every sampler's mip LOD bias (> 0 = lower texture detail, less bandwidth)
     float exposure = 1.37f;       // scales the tone-mapping exposure (1.0 = as the game draws it)
 };
 

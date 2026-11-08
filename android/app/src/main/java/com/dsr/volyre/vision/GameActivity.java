@@ -57,6 +57,8 @@ public class GameActivity extends NativeActivity {
     // whenever a physical controller button / stick is used.
     public static volatile long sFrames = 0;
     public static volatile long sPadActivity = 0;
+    // Display mode (0 fit 16:9, 1 21:9, 2 stretch): the native presenter follows this while the game runs.
+    public static volatile int sDisplayMode = 0;
 
     public static int storageAccess() {
         return sStorage;
@@ -78,6 +80,11 @@ public class GameActivity extends NativeActivity {
     private int safeL, safeT, safeR, safeB;
     private InputManager inputManager;
     private InputManager.InputDeviceListener deviceListener;
+
+    private static int displayModeOf(Config c) {
+        String m = c.get("display_mode");
+        return m.equals("ultrawide") ? 1 : m.equals("stretch") ? 2 : 0;
+    }
 
     private boolean hasStorageAccess() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return Environment.isExternalStorageManager();
@@ -131,6 +138,7 @@ public class GameActivity extends NativeActivity {
         requestStorageAccess();
         cfg = Config.open(this);
         fullscreen = !cfg.get("fullscreen").equals("0");
+        sDisplayMode = displayModeOf(cfg);
         Window w = getWindow();
         w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyDisplayMode();
@@ -229,6 +237,10 @@ public class GameActivity extends NativeActivity {
                 cfg.get("touch_layout"));
         v.setSafeInsets(safeL, safeT, safeR, safeB);
         v.setFullscreenArea(fullscreen);
+        v.setAspectMode(displayModeOf(cfg));
+        v.setCamera(cfg.getInt("cam_sens", 100) / 100f, cfg.getInt("cam_sens_x", 100) / 100f,
+                cfg.getInt("cam_sens_y", 100) / 100f, cfg.getBool("cam_smooth"), cfg.getBool("cam_invert_x"),
+                cfg.getBool("cam_invert_y"));
         v.setListener(() -> {
             if (cfg.getBool("touch_controls") && cfg.getBool("touch_auto") && controllerConnected) {
                 touchForced = true;
@@ -278,6 +290,11 @@ public class GameActivity extends NativeActivity {
             @Override public void onTouchChanged() { reloadTouch(); }
             @Override public void onResetTouchLayout() { resetSavedLayout(); }
             @Override public void onFpsChanged() { cfg = Config.open(GameActivity.this); fps.apply(cfg); }
+            @Override public void onDisplayChanged() {
+                cfg = Config.open(GameActivity.this);
+                sDisplayMode = displayModeOf(cfg);
+                touch.setAspectMode(sDisplayMode);
+            }
             @Override public void onQuit() { confirmQuit(); }
         });
         menu.setVisibility(View.GONE);

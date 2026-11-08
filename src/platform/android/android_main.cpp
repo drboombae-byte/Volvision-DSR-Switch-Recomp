@@ -363,6 +363,13 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
         else if (key == "audio_smooth") cfg->audio_smooth = v != 0;
         else if (key == "face_buttons") g_face_by_position = value == "position";
         else if (key == "present_mode") cfg->present_mode = value;
+        else if (key == "display_mode") cfg->display_mode = value == "ultrawide" ? 1 : value == "stretch" ? 2 : 0;
+        else if (key == "present_filter") cfg->present_linear = value != "nearest";
+        else if (key == "aniso") cfg->aniso_override = (v >= 1 && v <= 16) ? v : 0;
+        else if (key == "tex_bias") {
+            const float b = float(atof(value.c_str()));
+            cfg->tex_lod_bias = (b >= -1.0f && b <= 3.0f) ? b : 0.0f;
+        }
         else if (key == "driver") g_driver = (value == "system") ? "" : value;
         else if (key == "game_dir") g_game_dir_override = (value == "default") ? "" : value;
         else if (key == "gamma") {
@@ -375,9 +382,10 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
     }
     fclose(f);
     LOGI(kTag, "settings (%s): %s, fps %d, async pipelines %s, gamma %.2f, exposure %.2f, present mode %s, "
-         "face buttons by %s, driver %s", path.c_str(), cfg->docked ? "1080p (docked)" : "720p (handheld)",
+         "face buttons by %s, driver %s, display mode %d, aniso %d, texture bias %.2f", path.c_str(), cfg->docked ? "1080p (docked)" : "720p (handheld)",
          cfg->target_fps, cfg->async_pipelines ? "on" : "off", cfg->gamma, cfg->exposure, cfg->present_mode.c_str(),
-         g_face_by_position ? "position" : "label", g_driver.empty() ? "system" : g_driver.c_str());
+         g_face_by_position ? "position" : "label", g_driver.empty() ? "system" : g_driver.c_str(),
+         cfg->display_mode, cfg->aniso_override, cfg->tex_lod_bias);
     if (cfg->profile) dsr::profiler::Enable();
 }
 
@@ -547,7 +555,7 @@ void StartGame(android_app* app) {
 
 // Reads the state of the Java touch overlay (static fields of GameActivity) ~250 times a second.
 void TouchPollThread(android_app* app, jclass cls, jfieldID f_on, jfieldID f_buttons, jfieldID f_axes[4],
-                     jfieldID f_paused, jfieldID f_frames, jfieldID f_pad) {
+                     jfieldID f_paused, jfieldID f_frames, jfieldID f_pad, jfieldID f_display) {
     JavaVM* vm = app->activity->vm;
     JNIEnv* env = nullptr;
     if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
@@ -557,6 +565,10 @@ void TouchPollThread(android_app* app, jclass cls, jfieldID f_on, jfieldID f_but
     while (!app->destroyRequested) {
         // Pause flag (Java -> native) and counters (native -> Java), about 4 times a second for the counters.
         if (f_paused) dsr::SetPaused(env->GetStaticBooleanField(cls, f_paused) == JNI_TRUE);
+        if (f_display) {  // display mode switched from the pause menu: the presenter reads it every frame
+            const int mode = env->GetStaticIntField(cls, f_display);
+            if (mode >= 0 && mode <= 2) dsr::GetRuntime().config.display_mode = mode;
+        }
         if ((++tick & 63) == 0) {
             if (f_frames) env->SetStaticLongField(cls, f_frames, jlong(dsr::FramesCounted()));
         }
@@ -601,7 +613,7 @@ void StartTouchPolling(android_app* app) {
     jclass local = env->GetObjectClass(app->activity->clazz);
     jclass cls = local ? static_cast<jclass>(env->NewGlobalRef(local)) : nullptr;
     static jfieldID axes[4];
-    jfieldID on = nullptr, buttons = nullptr, paused = nullptr, frames = nullptr, pad = nullptr;
+    jfieldID on = nullptr, buttons = nullptr, paused = nullptr, frames = nullptr, pad = nullptr, display = nullptr;
     if (cls) {
         on = env->GetStaticFieldID(cls, "sTouchOn", "Z");
         buttons = env->GetStaticFieldID(cls, "sTouchButtons", "J");
@@ -619,13 +631,15 @@ void StartTouchPolling(android_app* app) {
         if (env->ExceptionCheck()) { env->ExceptionClear(); frames = nullptr; }
         pad = env->GetStaticFieldID(cls, "sPadActivity", "J");
         if (env->ExceptionCheck()) { env->ExceptionClear(); pad = nullptr; }
+        display = env->GetStaticFieldID(cls, "sDisplayMode", "I");
+        if (env->ExceptionCheck()) { env->ExceptionClear(); display = nullptr; }
     }
     if (attached_here) vm->DetachCurrentThread();
     if (failed) {
         LOGW(kTag, "touch controls: fields not found");
         return;
     }
-    std::thread(TouchPollThread, app, cls, on, buttons, axes, paused, frames, pad).detach();
+    std::thread(TouchPollThread, app, cls, on, buttons, axes, paused, frames, pad, display).detach();
 }
 
 int32_t AxisToStick(float v) {

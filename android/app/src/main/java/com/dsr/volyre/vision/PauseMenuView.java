@@ -27,6 +27,7 @@ final class PauseMenuView extends FrameLayout {
         void onTouchChanged();      // touch on/off, auto-hide, opacity or size changed
         void onResetTouchLayout();  // restore the default layout
         void onFpsChanged();        // an fps_* option changed
+        void onDisplayChanged();    // display_mode changed
         void onQuit();
     }
 
@@ -170,6 +171,8 @@ final class PauseMenuView extends FrameLayout {
         col.addView(title);
         col.addView(menuItem("RESUME", GOLD, host::onResume));
         col.addView(menuItem("TOUCH CONTROLS", BONE, this::showTouch));
+        col.addView(menuItem("CAMERA", BONE, this::showCamera));
+        col.addView(menuItem("DISPLAY", BONE, this::showDisplay));
         col.addView(menuItem("FPS COUNTER", BONE, this::showFps));
         col.addView(menuItem("PERFORMANCE", BONE, this::showPerf));
         col.addView(menuItem("QUIT TO LAUNCHER", WARN, host::onQuit));
@@ -199,6 +202,30 @@ final class PauseMenuView extends FrameLayout {
         }), new LinearLayout.LayoutParams(-1, -2));
         note(c, "EDIT LAYOUT: drag a control to move it, tap one to select it, then change its size and opacity. "
                 + "With a controller connected the on-screen controls hide by themselves; touching the screen shows them again.");
+        show(c, true);
+    }
+
+    private void showCamera() {
+        screen = 4;
+        LinearLayout c = panel("TOUCH CAMERA");
+        Runnable ch = host::onTouchChanged;
+        option(c, "SENSITIVITY", "cam_sens", Options.CAM_SENS, Options.CAM_SENS_SHOWN, ch);
+        option(c, "HORIZONTAL", "cam_sens_x", Options.CAM_SENS, Options.CAM_SENS_SHOWN, ch);
+        option(c, "VERTICAL", "cam_sens_y", Options.CAM_SENS, Options.CAM_SENS_SHOWN, ch);
+        option(c, "SMOOTHING", "cam_smooth", Options.ONOFF, Options.ONOFF_SHOWN, ch);
+        option(c, "INVERT X", "cam_invert_x", Options.ONOFF, Options.ONOFF_SHOWN, ch);
+        option(c, "INVERT Y", "cam_invert_y", Options.ONOFF, Options.ONOFF_SHOWN, ch);
+        note(c, "Swiping on empty screen space turns the camera: the faster you swipe, the faster it turns, and it stops "
+                + "when your finger stops.");
+        show(c, true);
+    }
+
+    private void showDisplay() {
+        screen = 5;
+        LinearLayout c = panel("DISPLAY");
+        option(c, "DISPLAY MODE", "display_mode", Options.DISPLAY, Options.DISPLAY_SHOWN, host::onDisplayChanged);
+        note(c, "Changes at once. The game draws 16:9: 21:9 and STRETCH scale the finished picture and do not widen "
+                + "the game's own camera or menus.");
         show(c, true);
     }
 
