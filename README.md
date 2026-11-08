@@ -1,18 +1,54 @@
-# dsr-native — Dark Souls Remastered (Switch) native loader for Android
+# DARK SOULS REMASTERED — Android (Nintendo Switch version, native ARM64 loader)
 
 Runs the game's original ARM64 code (`exefs/main`) directly on an ARM64 Android device.
+Package `com.dsr.volyre.vision`.
 
+**Credits:** Vladmirmakarov · Volyre Technologies
+
+| | |
+|---|---|
+| Website | [www.volvisionmods.com](https://www.volvisionmods.com) |
+| Telegram | [t.me/drboombae](https://t.me/drboombae) |
+| YouTube | [youtube.com/@volyre](https://youtube.com/@volyre?si=Y1oPEF4IrYY1SX5z) |
 
 > [!IMPORTANT]
 > **No game files are included for obvious reasons. You must obtain a legal copy of the Nintendo Switch version of Dark Souls: Remastered on your own, I cannot help you with this step.**
 
 **NOTE: THE ASSISTANCE OF AI WAS HEAVILY USED DURING THIS PROJECT.**
 
+## Launcher
+
+Opening the app shows a boot screen (the game does **not** start by itself). From there:
+
+- **PLAY** — starts the game (it runs in its own process; backing out returns to the launcher).
+- **GRAPHICS** — resolution (720p handheld / 1080p docked), frame rate cap (30 / 45 / 60), gamma, exposure,
+  frame presentation mode (mailbox / fifo / fifo relaxed / immediate), async shader compiling, threaded rendering,
+  performance cores, render thread pinning, audio smoothing.
+- **CONTROLS** — on-screen touch controls (on/off, opacity, size) and the controller A/B layout.
+- **DRIVER** — system Vulkan driver or a custom driver (see below).
+- **GAME FILES** — shows whether the game was found, lets you pick any game folder.
+- **CREDITS** — credits and links.
+
+All options are saved to `Download/DSRNative/settings.txt` (you can still edit the file by hand).
+
+## Touch controls
+
+Left stick, d-pad, A / B / X / Y, L / R / ZL / ZR, + / −, L3 / R3 are drawn over the game. Drag on empty screen
+space to move the camera. A physical controller can be used at the same time.
+
+## Custom drivers
+
+Custom Vulkan drivers (for example Turnip builds) work on **Qualcomm Adreno** GPUs only, through
+[libadrenotools](https://github.com/bylaws/libadrenotools). Open **DRIVER** and import a driver `.zip` (it needs a
+`meta.json` with `libraryName`, as Turnip driver packages have), or drop the zip into
+`Download/DSRNative/drivers/` and open the DRIVER screen. Select it in the list; hold an entry to delete it.
+If a driver fails to load the game falls back to the system driver (see the log).
+
 ## Status
 
 **Must use v1.0.0 version of Dark Souls: Remastered for Nintendo Switch.**
 
-Very early development. Expect many visual bugs and minor performance issues. No touch controls for now.
+Very early development. Expect many visual bugs and minor performance issues.
 
 The only test device so far has been an AYN Thor Base model, so I cannot guarantee that this will work on any other device. Should hopefully work however with Snapdragon + Adreno chips.
 
@@ -29,7 +65,7 @@ Tested areas have been the Undead Burg, Firelink Shrine, and the Undead Asylum. 
 > [!IMPORTANT]
 > Expect texture flickering and stuttering upon rendering in new areas. This will most likely happen the first time you load the game. Once loaded there should be no more glitching.
 
-Runs at the Switch's default resolution of 720p. 
+Runs at the Switch's handheld resolution of 720p by default; 1080p (docked mode) can be chosen in GRAPHICS.
 
 The game is mostly playable with a very stable **60FPS** in all of my testing. Temps average around the **60c~** mark, and RAM usage is low. There are however, many minor graphical glitches that will be hopefully ironed out on later releases.
 
@@ -45,20 +81,23 @@ I have yet to test later areas in the game so don't expect performance to be ent
 - [x] Mailbox frame presentation for lower input latency
 
 
+- [x] Boot screen with all graphics options
+- [x] On-screen touch controls
+- [x] Custom Vulkan driver support (Adreno)
+- [x] User-selected game directory
+- [x] 720p / 1080p
+
 ## Planned features
-- [ ] On-screen touch controls
 - [ ] Higher quality audio patch
 - [ ] Further performance optimizations
-- [ ] More resolutions
-- [ ] Support for more phone gpus and chipsets
-- [ ] User-selected game directory
+- [ ] Support for more phone gpus and chipsets (Mali)
 
 ## Logs
 
 Every launch writes a log file to the phone's shared storage:
 
 ```
-Download/DSRNative/dsr_YYYYMMDD_HHMMSS.txt
+Download/DSRNative/logs/dsr_YYYYMMDD_HHMMSS.txt
 ```
 
 It contains device info, every runtime message, and (if the app crashes) a crash report with the
@@ -73,20 +112,21 @@ file is complete even after a crash. The same output also goes to logcat (`adb l
 
 ## Installing game files on the device
 > [!NOTE]
-> Upon first time launch a settings.txt file will also be created with a few changeable settings and their explanations.
+> The launcher creates `Download/DSRNative/settings.txt` with every setting and its explanation.
 
 
 > [!IMPORTANT]
 > You must extract the games **romfs** and **exefs** files to play the game. There many ways to do this, but i recommend using Ryujinx (Ryubing) on Windows to obtain this from your own game dump.
 
 
-Install the APK, launch it and give it permission to access files to create the necessary folders, then place the game files inside:
+Install the APK, open it and allow file access (the launcher asks on the first start), then place the game files inside:
 
 ```
-/Downloads/DSRNative/files/game/
+Download/DSRNative/game/
 ```
 
-If the **game** folder does not exist, you must create it.
+If the **game** folder does not exist, you must create it. Or keep the files anywhere you like and choose the folder in
+**GAME FILES → SELECT GAME FOLDER**.
 
 Inside the **game** folder must be the extracted **romfs** files, along with the folders **movww**, **movjp**, and **exefs**. You must create the **exefs** folder and place your extracted **exefs** files inside.
 
@@ -94,7 +134,7 @@ Inside the **game** folder must be the extracted **romfs** files, along with the
 ## Known issues
 
 >[!NOTE]
->If your A and B inputs seem to be swapped, you must edit the "face_buttons" setting found in /Download/DSRNative/settings.txt from "label" to "position"
+>If your A and B inputs seem to be swapped on a physical controller, set **CONTROLS → CONTROLLER A / B** to "BY POSITION".
 
 
 - [ ] Buggy fogwalls
@@ -110,7 +150,7 @@ Inside the **game** folder must be the extracted **romfs** files, along with the
 
 **GitHub Actions (no local tools needed)** — push this repo to GitHub. Every push runs
 `.github/workflows/build.yml`, which builds the debug APK (download it from the run page under
-*Artifacts* → `dsr-native-debug-apk`) and runs the runtime tests on x86-64 and arm64. You can also
+*Artifacts*) and runs the runtime tests on x86-64 and arm64. You can also
 start a build by hand from the *Actions* tab (*Build* → *Run workflow*).
 Do not commit game files: the repo only contains source code, and `.gitignore` blocks game data.
 
@@ -126,3 +166,15 @@ cmake -S . -B build-host && cmake --build build-host -j
 ```
 
 On x86 it maps/relocates/binds and prints the import coverage report. On an arm64 Linux machine `--run` executes the game the same way the APK does (useful for debugging HLE without a phone).
+
+Custom driver support downloads libadrenotools while configuring (or put a `git clone --recursive` of it in
+`third_party/libadrenotools`); `-DDSR_CUSTOM_DRIVERS=OFF` builds without it. The Vulkan backend calls `vk*` through
+trampolines (`src/hle/nvn/vk_shim_arm64.S`); after adding a new `vk*` call run `python3 tools/gen_vk_shim.py`.
+
+## Credits
+
+Vladmirmakarov · Volyre Technologies — [www.volvisionmods.com](https://www.volvisionmods.com) ·
+[Telegram](https://t.me/drboombae) · [YouTube](https://youtube.com/@volyre?si=Y1oPEF4IrYY1SX5z)
+
+Dark Souls is a trademark of FromSoftware and Bandai Namco Entertainment. This project is not affiliated with or
+endorsed by them.

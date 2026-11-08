@@ -1,7 +1,7 @@
 // Android entry point (NativeActivity + native_app_glue).
 //
 // Files: everything lives in Download/DSRNative on the phone's shared storage (needs "All files access", asked
-// for on first launch; refused -> the app's private folder Android/data/com.dsrnative.app/files instead):
+// for on first launch; refused -> the app's private folder Android/data/com.dsr.volyre.vision/files instead):
 //   game/          the extracted game (the folder containing exefs/, dvdbnd0.bdt, ...)
 //   save/ cache/   save data, GPU pipeline cache
 //   settings.txt
@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <thread>
+#include <mutex>
 
 #include "common/crash.h"
 #include "common/log.h"
@@ -35,6 +36,7 @@
 #include "common/profiler.h"
 #include "hle/input.h"
 #include "hle/nvn/backend.h"
+#include "hle/nvn/vk_loader.h"
 #include "hle/video.h"
 #include "runtime/runtime.h"
 
@@ -42,7 +44,23 @@ namespace {
 constexpr const char* kTag = "android";
 
 std::atomic<bool> g_game_started{false};
-dsr::input::PadState g_pad;
+dsr::input::PadState g_pad;  // physical controller (main thread only)
+
+// On-screen controls (TouchControlsView.java) are polled into these by TouchPollThread.
+std::atomic<uint64_t> g_touch_buttons{0};
+std::atomic<int32_t> g_touch_axes[4] = {};  // lx, ly, rx, ry
+std::mutex g_publish_mutex;
+
+// Physical controller and touch controls merged into the one virtual pad the game polls.
+void PublishPad() {
+    std::lock_guard<std::mutex> lk(g_publish_mutex);
+    dsr::input::PadState s = g_pad;
+    s.buttons |= g_touch_buttons.load();
+    const int32_t t[4] = {g_touch_axes[0].load(), g_touch_axes[1].load(), g_touch_axes[2].load(), g_touch_axes[3].load()};
+    if (t[0] || t[1]) { s.lx = t[0]; s.ly = t[1]; }
+    if (t[2] || t[3]) { s.rx = t[2]; s.ry = t[3]; }
+    dsr::input::SetPad(s);
+}
 
 bool FileExists(const std::string& p) {
     struct stat st;
@@ -169,11 +187,11 @@ void StartLogcatMirror(int fd) {
 android_app* g_app_for_files = nullptr;
 
 }  // namespace
-extern "C" JNIEXPORT void JNICALL Java_com_dsrnative_app_TextInput_onResult(JNIEnv* env, jclass, jstring text,
+extern "C" JNIEXPORT void JNICALL Java_com_dsr_volyre_vision_TextInput_onResult(JNIEnv* env, jclass, jstring text,
                                                                             jboolean ok);
 namespace {
 
-// Software keyboard: com.dsrnative.app.TextInput.show(activity, title, initial, maxLength). The class is
+// Software keyboard: com.dsr.volyre.vision.TextInput.show(activity, title, initial, maxLength). The class is
 // loaded through the activity's class loader because FindClass on a native thread only sees system
 // classes. The result comes back through TextInput.onResult (below).
 bool RequestTextImpl(const char* title, const std::u16string& initial, int max_length) {
@@ -195,7 +213,7 @@ bool RequestTextImpl(const char* title, const std::u16string& initial, int max_l
         if (env->ExceptionCheck() || !loader) break;
         jclass loader_cls = env->FindClass("java/lang/ClassLoader");
         jmethodID load = env->GetMethodID(loader_cls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
-        jstring name = env->NewStringUTF("com.dsrnative.app.TextInput");
+        jstring name = env->NewStringUTF("com.dsr.volyre.vision.TextInput");
         auto cls = static_cast<jclass>(env->CallObjectMethod(loader, load, name));
         env->DeleteLocalRef(name);
         if (env->ExceptionCheck() || !cls) break;
@@ -204,7 +222,7 @@ bool RequestTextImpl(const char* title, const std::u16string& initial, int max_l
         static bool registered = false;
         if (!registered) {
             JNINativeMethod m{const_cast<char*>("onResult"), const_cast<char*>("(Ljava/lang/String;Z)V"),
-                              reinterpret_cast<void*>(&Java_com_dsrnative_app_TextInput_onResult)};
+                              reinterpret_cast<void*>(&Java_com_dsr_volyre_vision_TextInput_onResult)};
             if (env->RegisterNatives(cls, &m, 1) != JNI_OK || env->ExceptionCheck()) break;
             registered = true;
         }
@@ -264,7 +282,7 @@ void SetupLogFile(android_app* app) {
     failures.push_back("MediaStore Download/DSRNative/logs: " + why);
 
     std::string app_dir = app->activity->externalDataPath ? app->activity->externalDataPath : "";
-    const std::string package = "com.dsrnative.app";
+    const std::string package = "com.dsr.volyre.vision";
     const std::string paths[] = {
         "/storage/emulated/0/Download/DSRNative/logs",
         "/storage/emulated/0/Android/media/" + package,
@@ -297,110 +315,68 @@ void LogDeviceInfo() {
     LOGI(kTag, "ram: %ld MiB", pages > 0 ? long((int64_t(pages) * sysconf(_SC_PAGESIZE)) >> 20) : -1L);
 }
 
-#define PRESENT_MODE_HELP                                                                                    \
-    "# present_mode: how finished frames reach the screen: mailbox (newest frame shown at each refresh,\n"   \
-    "# lower latency), fifo (classic vsync queue), fifo_relaxed (vsync, tears when a frame is late),\n"      \
-    "# immediate (no vsync, can tear). Falls back to fifo if the device does not offer the mode.\n"
-
 bool g_face_by_position = false;  // `face_buttons` setting (see KeyToButton)
+std::string g_driver;             // `driver` setting: folder name below <files>/drivers, empty = system driver
+std::string g_game_dir_override;  // `game_dir` setting: user-selected game folder, empty = <base>/game
 
-#define FACE_BUTTONS_HELP                                                                                    \
-    "# face_buttons: label = each button does what its label says on Switch (A is A); position = by\n"      \
-    "# position, as on a Switch pad (for Xbox-style controllers whose A sits where the Switch's B is)\n"
+// Splits a "key = value" line. Values may contain spaces (folder names); '#' starts a comment line.
+bool ParseSettingLine(const char* line, std::string* key, std::string* value) {
+    while (*line == ' ' || *line == '\t') line++;
+    if (*line == '#' || *line == '\0' || *line == '\n' || *line == '\r') return false;
+    const char* eq = strchr(line, '=');
+    if (!eq) return false;
+    auto trim = [](std::string s) {
+        size_t b = 0, e = s.size();
+        while (b < e && (s[b] == ' ' || s[b] == '\t')) b++;
+        while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) e--;
+        return s.substr(b, e - b);
+    };
+    *key = trim(std::string(line, eq));
+    *value = trim(std::string(eq + 1));
+    return !key->empty();
+}
 
-// settings.txt beside the game folder: "key = value" lines, '#' comments. Written with defaults if missing.
+// settings.txt beside the game folder: "key = value" lines, '#' comments. It is written by the launcher
+// screen (LauncherActivity); every key can also be edited by hand. Missing file = defaults.
 void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
     FILE* f = fopen(path.c_str(), "r");
     if (!f) {
-        if (FILE* w = fopen(path.c_str(), "w")) {
-            fprintf(w,
-                    "# DSR Native settings (read at start-up)\n"
-                    "# fps: frame rate cap, 30 (as on Switch) to 60; e.g. 45 for a steady rate in heavy areas\n"
-                    "fps = %d\n"
-                    "# async_pipelines: 1 = compile new GPU pipelines in the background (no hitch; a new object may\n"
-                    "# appear a frame late), 0 = compile on the spot (can hitch the first time something is seen)\n"
-                    "async_pipelines = %d\n"
-                    "# auto_capture: 1 = save a few frame captures (dsr_frame_*.bin) during play, for diagnostics\n"
-                    "# (pressing both sticks in, L3 + R3, always saves one)\n"
-                    "auto_capture = %d\n"
-                    "# profile: 1 = log where the CPU time goes every 10 s (diagnostics, costs ~1%%)\n"
-                    "profile = %d\n"
-                    "# gamma: extra display gamma on top of the in-game brightness (1.0 = as the game draws it;\n"
-                    "# 1.2 - 1.6 lifts dark areas)\n"
-                    "gamma = %.2f\n"
-                    "# exposure: scales the scene's exposure before tone mapping (default 1.37; 1.0 = exactly as the\n"
-                    "# game draws it; higher is brighter)\n"
-                    "exposure = %.2f\n"
-                    "# pin_render_thread: 1 = keep the render thread on the fastest CPU core (was slower on an\n"
-                    "# 8 Gen 2: the GPU then waited; 0 = let Android choose)\n"
-                    "pin_render_thread = 0\n"
-                    "# record_thread: 1 = record GPU commands on a second CPU thread (faster), 0 = all on one thread\n"
-                    "record_thread = 1\n"
-                    "# fast_cores: 1 = keep the game's main, recording and submit threads on the performance cores\n"
-                    "fast_cores = 1\n"
-                    "# audio_smooth: 1 = release audio buffers to the game at a smoothed pace (experimental)\n"
-                    "audio_smooth = 0\n"
-                    PRESENT_MODE_HELP
-                    "present_mode = mailbox\n"
-                    FACE_BUTTONS_HELP
-                    "face_buttons = label\n",
-                    cfg->target_fps, cfg->async_pipelines ? 1 : 0, cfg->auto_capture ? 1 : 0, cfg->profile ? 1 : 0,
-                    cfg->gamma, cfg->exposure);
-            fclose(w);
-            LOGI(kTag, "settings: wrote defaults to %s", path.c_str());
-        } else {
-            LOGW(kTag, "settings: cannot create %s (%s): using defaults", path.c_str(), strerror(errno));
-        }
-    } else {
-        bool have_present_mode = false, have_face_buttons = false;
-        char line[256];
-        while (fgets(line, sizeof(line), f)) {
-            char key[64], value[64];
-            if (line[0] == '#' || sscanf(line, " %63[a-z_0-9] = %63s", key, value) != 2) continue;
-            const int v = atoi(value);
-            if (!strcmp(key, "fps")) cfg->target_fps = std::clamp(v, 30, 60);  // e.g. 45: a steady cap below 60
-            else if (!strcmp(key, "async_pipelines")) cfg->async_pipelines = v != 0;
-            else if (!strcmp(key, "auto_capture")) cfg->auto_capture = v != 0;
-            else if (!strcmp(key, "profile")) cfg->profile = v != 0;
-            else if (!strcmp(key, "pin_render_thread")) cfg->pin_render_thread = v != 0;
-            else if (!strcmp(key, "record_thread")) cfg->record_thread = v != 0;
-            else if (!strcmp(key, "fast_cores")) cfg->fast_cores = v != 0;
-            else if (!strcmp(key, "audio_smooth")) cfg->audio_smooth = v != 0;
-            else if (!strcmp(key, "face_buttons")) {
-                g_face_by_position = !strcmp(value, "position");
-                have_face_buttons = true;
-            } else if (!strcmp(key, "present_mode")) {
-                cfg->present_mode = value;
-                have_present_mode = true;
-            }
-            else if (!strcmp(key, "gamma")) {
-                const float g = float(atof(value));
-                cfg->gamma = g >= 0.5f && g <= 3.0f ? g : 1.0f;
-            } else if (!strcmp(key, "exposure")) {
-                const float e = float(atof(value));
-                cfg->exposure = e >= 0.25f && e <= 4.0f ? e : dsr::RuntimeConfig{}.exposure;
-            }
-        }
-        fclose(f);
-        // Settings added since the file was written are appended with their defaults, so they can be found.
-        if (!have_present_mode)
-            if (FILE* w = fopen(path.c_str(), "a")) {
-                fputs("\n" PRESENT_MODE_HELP "present_mode = mailbox\n", w);
-                fclose(w);
-                LOGI(kTag, "settings: added present_mode to %s", path.c_str());
-            }
-        if (!have_face_buttons)
-            if (FILE* w = fopen(path.c_str(), "a")) {
-                fputs("\n" FACE_BUTTONS_HELP "face_buttons = label\n", w);
-                fclose(w);
-                LOGI(kTag, "settings: added face_buttons to %s", path.c_str());
-            }
+        LOGW(kTag, "settings: %s not found (%s): using defaults", path.c_str(), strerror(errno));
+        cfg->profile = false;
+        return;
     }
-    LOGI(kTag, "settings (%s): fps %d, async pipelines %s, auto capture %s, profile %s, gamma %.2f, exposure %.2f, "
-         "present mode %s, face buttons by %s",
-         path.c_str(), cfg->target_fps, cfg->async_pipelines ? "on" : "off", cfg->auto_capture ? "on" : "off",
-         cfg->profile ? "on" : "off", cfg->gamma, cfg->exposure, cfg->present_mode.c_str(),
-         g_face_by_position ? "position" : "label");
+    cfg->profile = false;
+    char line[1024];
+    while (fgets(line, sizeof(line), f)) {
+        std::string key, value;
+        if (!ParseSettingLine(line, &key, &value)) continue;
+        const int v = atoi(value.c_str());
+        if (key == "fps") cfg->target_fps = std::clamp(v, 30, 60);
+        else if (key == "resolution") cfg->docked = v >= 1000;  // 720 = handheld mode, 1080 = docked mode
+        else if (key == "async_pipelines") cfg->async_pipelines = v != 0;
+        else if (key == "auto_capture") cfg->auto_capture = v != 0;
+        else if (key == "profile") cfg->profile = v != 0;
+        else if (key == "pin_render_thread") cfg->pin_render_thread = v != 0;
+        else if (key == "record_thread") cfg->record_thread = v != 0;
+        else if (key == "fast_cores") cfg->fast_cores = v != 0;
+        else if (key == "audio_smooth") cfg->audio_smooth = v != 0;
+        else if (key == "face_buttons") g_face_by_position = value == "position";
+        else if (key == "present_mode") cfg->present_mode = value;
+        else if (key == "driver") g_driver = (value == "system") ? "" : value;
+        else if (key == "game_dir") g_game_dir_override = (value == "default") ? "" : value;
+        else if (key == "gamma") {
+            const float g = float(atof(value.c_str()));
+            cfg->gamma = g >= 0.5f && g <= 3.0f ? g : 1.0f;
+        } else if (key == "exposure") {
+            const float e = float(atof(value.c_str()));
+            cfg->exposure = e >= 0.25f && e <= 4.0f ? e : dsr::RuntimeConfig{}.exposure;
+        }
+    }
+    fclose(f);
+    LOGI(kTag, "settings (%s): %s, fps %d, async pipelines %s, gamma %.2f, exposure %.2f, present mode %s, "
+         "face buttons by %s, driver %s", path.c_str(), cfg->docked ? "1080p (docked)" : "720p (handheld)",
+         cfg->target_fps, cfg->async_pipelines ? "on" : "off", cfg->gamma, cfg->exposure, cfg->present_mode.c_str(),
+         g_face_by_position ? "position" : "label", g_driver.empty() ? "system" : g_driver.c_str());
     if (cfg->profile) dsr::profiler::Enable();
 }
 
@@ -522,7 +498,12 @@ void StartGame(android_app* app) {
     mkdir(cfg.save_dir.c_str(), 0775);
     mkdir(cfg.cache_dir.c_str(), 0775);
     LoadSettings(base + "/settings.txt", &cfg);
-    if (!FileExists(cfg.game_dir + "/exefs/main") && base != old_dir && FileExists(old_dir + "/game/exefs/main")) {
+    if (!g_game_dir_override.empty()) {
+        LOGI(kTag, "game folder chosen in the launcher: %s", g_game_dir_override.c_str());
+        cfg.game_dir = g_game_dir_override;
+    }
+    if (g_game_dir_override.empty() && !FileExists(cfg.game_dir + "/exefs/main") && base != old_dir &&
+        FileExists(old_dir + "/game/exefs/main")) {
         LOGW(kTag, "game files are still in %s/game: using them from there; move them to %s/game", old_dir.c_str(),
              base.c_str());
         cfg.game_dir = old_dir + "/game";
@@ -544,7 +525,14 @@ void StartGame(android_app* app) {
         LOGE(kTag, "  adb push DarkSoulsR/. %s/", cfg.game_dir.c_str());
         return;
     }
-    std::thread([cfg] {
+    const std::string files_dir = app->activity->internalDataPath ? app->activity->internalDataPath : "";
+    const std::string driver = g_driver;
+    std::thread([cfg, files_dir, driver] {
+        dsr::vk::LoaderOptions vo;
+        vo.driver = driver;
+        vo.drivers_dir = files_dir + "/drivers";
+        vo.tmp_dir = files_dir + "/vk_tmp";
+        dsr::vk::InitVulkan(vo);
         std::string err;
         if (!dsr::LoadGame(cfg, &err)) {
             LOGE(kTag, "LoadGame failed: %s", err.c_str());
@@ -554,6 +542,66 @@ void StartGame(android_app* app) {
         int rc = dsr::RunGame();
         LOGI(kTag, "game exited with %d", rc);
     }).detach();
+}
+
+// Reads the state of the Java touch overlay (static fields of GameActivity) ~250 times a second.
+void TouchPollThread(android_app* app, jclass cls, jfieldID f_on, jfieldID f_buttons, jfieldID f_axes[4]) {
+    JavaVM* vm = app->activity->vm;
+    JNIEnv* env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+    bool was_on = false;
+    while (!app->destroyRequested) {
+        const bool on = env->GetStaticBooleanField(cls, f_on) == JNI_TRUE;
+        if (on) {
+            const uint64_t b = uint64_t(env->GetStaticLongField(cls, f_buttons));
+            int32_t a[4];
+            for (int i = 0; i < 4; i++) a[i] = env->GetStaticIntField(cls, f_axes[i]);
+            bool changed = b != g_touch_buttons.load() || !was_on;
+            for (int i = 0; i < 4; i++) changed |= a[i] != g_touch_axes[i].load();
+            if (changed) {
+                g_touch_buttons = b;
+                for (int i = 0; i < 4; i++) g_touch_axes[i] = a[i];
+                PublishPad();
+            }
+        } else if (was_on) {
+            g_touch_buttons = 0;
+            for (auto& x : g_touch_axes) x = 0;
+            PublishPad();
+        }
+        was_on = on;
+        usleep(4000);
+    }
+    vm->DetachCurrentThread();
+}
+
+void StartTouchPolling(android_app* app) {
+    JavaVM* vm = app->activity->vm;
+    JNIEnv* env = nullptr;
+    bool attached_here = false;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK || !env) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+        attached_here = true;
+    }
+    jclass local = env->GetObjectClass(app->activity->clazz);
+    jclass cls = local ? static_cast<jclass>(env->NewGlobalRef(local)) : nullptr;
+    static jfieldID axes[4];
+    jfieldID on = nullptr, buttons = nullptr;
+    if (cls) {
+        on = env->GetStaticFieldID(cls, "sTouchOn", "Z");
+        buttons = env->GetStaticFieldID(cls, "sTouchButtons", "J");
+        axes[0] = env->GetStaticFieldID(cls, "sTouchLX", "I");
+        axes[1] = env->GetStaticFieldID(cls, "sTouchLY", "I");
+        axes[2] = env->GetStaticFieldID(cls, "sTouchRX", "I");
+        axes[3] = env->GetStaticFieldID(cls, "sTouchRY", "I");
+    }
+    const bool failed = !cls || env->ExceptionCheck();
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (attached_here) vm->DetachCurrentThread();
+    if (failed) {
+        LOGW(kTag, "touch controls: fields not found");
+        return;
+    }
+    std::thread(TouchPollThread, app, cls, on, buttons, axes).detach();
 }
 
 int32_t AxisToStick(float v) {
@@ -614,7 +662,7 @@ int32_t OnInput(android_app*, AInputEvent* ev) {
                 dsr::hle::nvn::GetBackend().RequestCapture(0);
             }
         }
-        SetPad(g_pad);
+        PublishPad();
         return 1;
     }
     if (type == AINPUT_EVENT_TYPE_MOTION && (AInputEvent_getSource(ev) & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK) {
@@ -634,7 +682,7 @@ int32_t OnInput(android_app*, AInputEvent* ev) {
         set(kRight, hx > 0.5f);
         set(kUp, hy < -0.5f);
         set(kDown, hy > 0.5f);
-        SetPad(g_pad);
+        PublishPad();
         return 1;
     }
     return 0;
@@ -692,6 +740,7 @@ void android_main(android_app* app) {
     LogDeviceInfo();
     app->onAppCmd = OnCmd;
     app->onInputEvent = OnInput;
+    StartTouchPolling(app);
     while (!app->destroyRequested) {
         int events;
         android_poll_source* source;
@@ -703,8 +752,8 @@ void android_main(android_app* app) {
     LOGI(kTag, "activity destroyed (android_main returning)");
 }
 
-// Called by com.dsrnative.app.TextInput when the player confirms or cancels the dialog.
-extern "C" JNIEXPORT void JNICALL Java_com_dsrnative_app_TextInput_onResult(JNIEnv* env, jclass, jstring text,
+// Called by com.dsr.volyre.vision.TextInput when the player confirms or cancels the dialog.
+extern "C" JNIEXPORT void JNICALL Java_com_dsr_volyre_vision_TextInput_onResult(JNIEnv* env, jclass, jstring text,
                                                                             jboolean ok) {
     std::u16string s;
     if (text) {

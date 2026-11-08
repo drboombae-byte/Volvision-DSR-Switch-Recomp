@@ -31,11 +31,39 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64" OR ANDROID_ABI STREQUAL "arm64
     set(DSR_ARM64 ON)
 endif()
 
+# Android: the Vulkan backend calls vk* through trampolines (regenerate with tools/gen_vk_shim.py) so the
+# game can run on the system driver or on a custom one.
+if(ANDROID)
+    list(APPEND DSR_CORE_SOURCES src/hle/nvn/vk_shim_arm64.S)
+endif()
+
+# Custom Vulkan drivers (Turnip etc., Adreno GPUs only) through libadrenotools. Put a checkout in
+# third_party/libadrenotools (git clone --recursive) or let CMake download it. -DDSR_CUSTOM_DRIVERS=OFF disables.
+option(DSR_CUSTOM_DRIVERS "Support custom Vulkan drivers (libadrenotools)" ON)
+if(ANDROID AND DSR_CUSTOM_DRIVERS)
+    if(EXISTS ${CMAKE_SOURCE_DIR}/third_party/libadrenotools/CMakeLists.txt)
+        set(ADRENOTOOLS_DIR ${CMAKE_SOURCE_DIR}/third_party/libadrenotools)
+        add_subdirectory(${ADRENOTOOLS_DIR} ${CMAKE_BINARY_DIR}/libadrenotools)
+    else()
+        include(FetchContent)
+        FetchContent_Declare(libadrenotools
+            GIT_REPOSITORY https://github.com/bylaws/libadrenotools.git
+            GIT_TAG master
+            GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(libadrenotools)
+        set(ADRENOTOOLS_DIR ${libadrenotools_SOURCE_DIR})
+    endif()
+endif()
+
 add_library(dsrcore OBJECT ${DSR_CORE_SOURCES})
 target_include_directories(dsrcore PUBLIC src third_party/spirv)
 target_compile_options(dsrcore PRIVATE
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-cast-function-type
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
+if(ANDROID AND DSR_CUSTOM_DRIVERS)
+    target_compile_definitions(dsrcore PRIVATE DSR_HAVE_ADRENOTOOLS=1)
+    target_include_directories(dsrcore PRIVATE ${ADRENOTOOLS_DIR}/include)
+endif()
 if(ANDROID)
     # The Android Gradle plugin builds its debug variant with CMAKE_BUILD_TYPE=Debug (-O0). The emulator must
     # be optimised whatever the variant: these come after the build type's flags, so they win.
@@ -58,7 +86,11 @@ if(ANDROID)
         src/platform/android/android_main.cpp
         ${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c)
     target_include_directories(dsr PRIVATE ${ANDROID_NDK}/sources/android/native_app_glue)
-    target_link_libraries(dsr PRIVATE dsrcore android log aaudio mediandk vulkan)
+    # libvulkan is not linked: it is opened at run time (vk_loader.cpp), see above.
+    target_link_libraries(dsr PRIVATE dsrcore android log aaudio mediandk)
+    if(DSR_CUSTOM_DRIVERS)
+        target_link_libraries(dsr PRIVATE adrenotools)
+    endif()
     # Keep ANativeActivity_onCreate exported from the glue.
     target_link_options(dsr PRIVATE -u ANativeActivity_onCreate -Wl,-z,max-page-size=16384)
 else()

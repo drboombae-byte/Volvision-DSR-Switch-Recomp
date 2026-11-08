@@ -1,4 +1,4 @@
-package com.dsrnative.app;
+package com.dsr.volyre.vision;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -27,7 +27,7 @@ public final class TextInput {
             if (maxLength > 0) edit.setFilters(new InputFilter[] {new InputFilter.LengthFilter(maxLength)});
             edit.setText(initial);
             edit.setSelection(edit.getText().length());
-            final AlertDialog dialog = new AlertDialog.Builder(activity)
+            final AlertDialog dialog = new AlertDialog.Builder(activity, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                     .setTitle(title)
                     .setView(edit)
                     .setCancelable(false)

@@ -1,6 +1,7 @@
-package com.dsrnative.app;
+package com.dsr.volyre.vision;
 
 import android.Manifest;
+import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -8,22 +9,30 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Process;
 import android.provider.Settings;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 
 /**
- * The native activity, full screen: the status and navigation bars are hidden while the game runs (immersive
- * mode: a swipe from the screen edge shows them for a moment), and the game may draw under a display cutout.
+ * The game screen (runs in its own process, started from LauncherActivity): full screen, the status and
+ * navigation bars are hidden (a swipe from the screen edge shows them for a moment), the game may draw under a
+ * display cutout, and the on-screen controls are laid over the game surface when enabled.
  */
 public class GameActivity extends NativeActivity {
     // Access to Download/DSRNative (game files, saves, settings): 0 = waiting for the player's answer,
     // 1 = granted, 2 = refused (the game then falls back to the app's private folder). Read by native code.
     private static volatile int sStorage = 0;
     private boolean mAsked = false, mPausedSinceAsk = false;
+
+    // On-screen controls: written by TouchControlsView, polled by native code (android_main.cpp).
+    public static volatile boolean sTouchOn = false;
+    public static volatile long sTouchButtons = 0;
+    public static volatile int sTouchLX = 0, sTouchLY = 0, sTouchRX = 0, sTouchRY = 0;
 
     public static int storageAccess() {
         return sStorage;
@@ -71,6 +80,8 @@ public class GameActivity extends NativeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        sTouchOn = false;
+        sTouchButtons = 0;
         super.onCreate(savedInstanceState);
         requestStorageAccess();
         Window w = getWindow();
@@ -81,6 +92,13 @@ public class GameActivity extends NativeActivity {
             w.setAttributes(lp);
         }
         hideSystemBars();
+        Intent in = getIntent();
+        if (in != null && in.getBooleanExtra("touch", true)) {
+            TouchControlsView v = new TouchControlsView(this, in.getIntExtra("opacity", 60), in.getIntExtra("scale", 100));
+            addContentView(v, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            sTouchOn = true;
+        }
     }
 
     @Override
@@ -96,6 +114,22 @@ public class GameActivity extends NativeActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemBars();
+    }
+
+    @Override
+    public void onBackPressed() {
+        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setMessage("Return to the launcher? Unsaved progress is lost.")
+                .setPositiveButton("QUIT", (d, i) -> finish())
+                .setNegativeButton("STAY", null)
+                .show();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        // The native runtime cannot be restarted inside a process: end this one (the launcher lives in another).
+        if (isFinishing()) Process.killProcess(Process.myPid());
     }
 
     @SuppressWarnings("deprecation")
