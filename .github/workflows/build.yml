@@ -51,10 +51,3 @@ jobs:
               --notes "Automated APK build from commit ${{ github.sha }}" \
               --latest
           fi
-
-      - uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: dsr-native-apk-${{ github.sha }}
-          path: android/app/build/outputs/apk/debug/*.apk
-          retention-days: 1
