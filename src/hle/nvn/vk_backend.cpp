@@ -60,7 +60,7 @@ constexpr uint32_t kCompilerConstants = 1;  // c[1]: literal constants from the 
 bool IsDepthFormat(int f) { return f >= 49 && f <= 54; }
 bool HasDepth(int f) { return f >= 50 && f <= 54; }
 bool HasStencil(int f) { return f == 49 || f == 53 || f == 54; }
-bool IsCompressed(int f) { return f >= 65 && f <= 80; }
+[[maybe_unused]] bool IsCompressed(int f) { return f >= 65 && f <= 80; }
 bool IgnoresAlpha(int f) { return f == 55 || (f >= 109 && f <= 120); }  // RGBX formats
 VkImageAspectFlags AspectOf(int f) {
     if (!IsDepthFormat(f)) return VK_IMAGE_ASPECT_COLOR_BIT;
@@ -5171,7 +5171,7 @@ private:
     uint64_t presented_ = 0, drawn_ = 0, list_counter_ = 0, reuploads_ = 0;
     int swapchains_created_ = 0, images_created_ = 0, clear_colors_logged_ = 0, copies_logged_ = 0,
         target_sets_logged_ = 0, shaders_translated_ = 0, shader_failures_logged_ = 0, uploads_ = 0, flushes_ = 0,
-        b2t_logged_ = 0, constants_logged_ = 0, handles_logged_ = 0;
+        b2t_logged_ = 0, handles_logged_ = 0;
     bool logged_first_image_ = false;
     std::map<std::string, uint64_t> skipped_;
     std::set<int> unknown_formats_, program_binds_logged_;

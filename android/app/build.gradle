@@ -9,10 +9,8 @@ android {
 
     defaultConfig {
         applicationId 'com.dsr.volyre.vision'
-        // API 29+: ELF TLS (TLSDESC) used by the x18 transition code.
         minSdk 29
         targetSdk 34
-        // CI sets GITHUB_RUN_NUMBER, so every GitHub build installs as a newer version.
         versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
         versionName "1.0.${System.getenv('GITHUB_RUN_NUMBER') ?: '0'}"
         ndk {
@@ -20,16 +18,11 @@ android {
         }
         externalNativeBuild {
             cmake {
-                // Optimised native code even in the debug APK (the default Debug build type is -O0, which
-                // made everything several times slower). Debug info is kept.
                 arguments '-DANDROID_STL=c++_static', '-DCMAKE_BUILD_TYPE=RelWithDebInfo'
             }
         }
     }
 
-    // A fixed debug key (checked into the repo; it protects nothing) so every build — local or CI —
-    // has the same signature and installs over the previous one instead of failing with
-    // "package conflicts with an existing package".
     signingConfigs {
         debug {
             storeFile file('../debug.keystore')
@@ -46,8 +39,6 @@ android {
             jniDebuggable true
         }
         release {
-            // R8 shrinks and obfuscates the Java code and drops unused resources. Names the native runtime
-            // looks up through JNI are kept by proguard-rules.pro. The native library is not affected.
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
@@ -55,8 +46,10 @@ android {
         }
     }
 
-    // Custom Vulkan drivers (libadrenotools) need its hook libraries as real files: keep the native libraries
-    // extracted to the app's lib folder instead of mapping them out of the APK.
+    androidResources {
+        noCompress 'mp4', 'opus'
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = true

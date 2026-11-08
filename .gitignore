@@ -17,3 +17,4 @@ game/
 # patch script backups
 .dsr_backup/
 *.dsr_new
+third_party/libadrenotools/
