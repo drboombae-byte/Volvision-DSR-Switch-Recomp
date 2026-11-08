@@ -62,6 +62,14 @@ float GameFrameTime();
 void SetMoviePlaying(bool playing);
 int FrameRateNow();  // the configured rate (30..60), or 30 while a movie plays
 
+// Pause (in-game menu): while set, the game's frame limiter blocks (the game stops advancing) and the audio
+// thread stops consuming buffers. Needs the frame limiter hook (InstallGameHooks); false = not available.
+void SetPaused(bool paused);
+bool IsPaused();
+bool PauseAvailable();
+// Game frames counted by the frame limiter so far (the FPS counter differences this over time).
+uint64_t FramesCounted();
+
 // Prints an import binding summary (implemented / unimplemented / data) to the log.
 void LogImportReport(bool list_unimplemented);
 

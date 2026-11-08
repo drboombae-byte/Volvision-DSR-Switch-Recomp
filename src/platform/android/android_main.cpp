@@ -48,6 +48,7 @@ dsr::input::PadState g_pad;  // physical controller (main thread only)
 
 // On-screen controls (TouchControlsView.java) are polled into these by TouchPollThread.
 std::atomic<uint64_t> g_touch_buttons{0};
+std::atomic<uint64_t> g_pad_activity{0};  // counts physical controller input (the Java side hides the touch overlay)
 std::atomic<int32_t> g_touch_axes[4] = {};  // lx, ly, rx, ry
 std::mutex g_publish_mutex;
 
@@ -545,12 +546,27 @@ void StartGame(android_app* app) {
 }
 
 // Reads the state of the Java touch overlay (static fields of GameActivity) ~250 times a second.
-void TouchPollThread(android_app* app, jclass cls, jfieldID f_on, jfieldID f_buttons, jfieldID f_axes[4]) {
+void TouchPollThread(android_app* app, jclass cls, jfieldID f_on, jfieldID f_buttons, jfieldID f_axes[4],
+                     jfieldID f_paused, jfieldID f_frames, jfieldID f_pad) {
     JavaVM* vm = app->activity->vm;
     JNIEnv* env = nullptr;
     if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
     bool was_on = false;
+    int tick = 0;
+    uint64_t last_pad = ~0ull;
     while (!app->destroyRequested) {
+        // Pause flag (Java -> native) and counters (native -> Java), about 4 times a second for the counters.
+        if (f_paused) dsr::SetPaused(env->GetStaticBooleanField(cls, f_paused) == JNI_TRUE);
+        if ((++tick & 63) == 0) {
+            if (f_frames) env->SetStaticLongField(cls, f_frames, jlong(dsr::FramesCounted()));
+        }
+        if (f_pad) {
+            const uint64_t pad = g_pad_activity.load(std::memory_order_relaxed);
+            if (pad != last_pad) {
+                last_pad = pad;
+                env->SetStaticLongField(cls, f_pad, jlong(pad));
+            }
+        }
         const bool on = env->GetStaticBooleanField(cls, f_on) == JNI_TRUE;
         if (on) {
             const uint64_t b = uint64_t(env->GetStaticLongField(cls, f_buttons));
@@ -585,7 +601,7 @@ void StartTouchPolling(android_app* app) {
     jclass local = env->GetObjectClass(app->activity->clazz);
     jclass cls = local ? static_cast<jclass>(env->NewGlobalRef(local)) : nullptr;
     static jfieldID axes[4];
-    jfieldID on = nullptr, buttons = nullptr;
+    jfieldID on = nullptr, buttons = nullptr, paused = nullptr, frames = nullptr, pad = nullptr;
     if (cls) {
         on = env->GetStaticFieldID(cls, "sTouchOn", "Z");
         buttons = env->GetStaticFieldID(cls, "sTouchButtons", "J");
@@ -596,12 +612,20 @@ void StartTouchPolling(android_app* app) {
     }
     const bool failed = !cls || env->ExceptionCheck();
     if (env->ExceptionCheck()) env->ExceptionClear();
+    if (!failed) {  // optional fields: the game still runs without them (no pause / counter / auto-hide)
+        paused = env->GetStaticFieldID(cls, "sPaused", "Z");
+        if (env->ExceptionCheck()) { env->ExceptionClear(); paused = nullptr; }
+        frames = env->GetStaticFieldID(cls, "sFrames", "J");
+        if (env->ExceptionCheck()) { env->ExceptionClear(); frames = nullptr; }
+        pad = env->GetStaticFieldID(cls, "sPadActivity", "J");
+        if (env->ExceptionCheck()) { env->ExceptionClear(); pad = nullptr; }
+    }
     if (attached_here) vm->DetachCurrentThread();
     if (failed) {
         LOGW(kTag, "touch controls: fields not found");
         return;
     }
-    std::thread(TouchPollThread, app, cls, on, buttons, axes).detach();
+    std::thread(TouchPollThread, app, cls, on, buttons, axes, paused, frames, pad).detach();
 }
 
 int32_t AxisToStick(float v) {
@@ -648,6 +672,7 @@ int32_t OnInput(android_app*, AInputEvent* ev) {
                  b ? "mapped" : "not mapped");
         }
         if (!b) return 0;
+        g_pad_activity.fetch_add(1, std::memory_order_relaxed);
         const uint64_t before = g_pad.buttons;
         if (AKeyEvent_getAction(ev) == AKEY_EVENT_ACTION_DOWN)
             g_pad.buttons |= b;
@@ -666,6 +691,16 @@ int32_t OnInput(android_app*, AInputEvent* ev) {
         return 1;
     }
     if (type == AINPUT_EVENT_TYPE_MOTION && (AInputEvent_getSource(ev) & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK) {
+        {   // a stick resting near its centre sends events too: only real movement or a held trigger / hat counts
+            const float ax = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_X, 0), ay = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_Y, 0);
+            const float az = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_Z, 0), arz = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_RZ, 0);
+            const float hx0 = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_HAT_X, 0), hy0 = AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_HAT_Y, 0);
+            if (std::fabs(ax) > 0.25f || std::fabs(ay) > 0.25f || std::fabs(az) > 0.25f || std::fabs(arz) > 0.25f ||
+                std::fabs(hx0) > 0.5f || std::fabs(hy0) > 0.5f ||
+                AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_LTRIGGER, 0) > 0.5f ||
+                AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_RTRIGGER, 0) > 0.5f)
+                g_pad_activity.fetch_add(1, std::memory_order_relaxed);
+        }
         g_pad.lx = AxisToStick(AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_X, 0));
         g_pad.ly = -AxisToStick(AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_Y, 0));
         g_pad.rx = AxisToStick(AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_Z, 0));

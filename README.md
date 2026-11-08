@@ -27,14 +27,42 @@ Opening the app shows a boot screen (the game does **not** start by itself). Fro
 - **CONTROLS** — on-screen touch controls (on/off, opacity, size) and the controller A/B layout.
 - **DRIVER** — system Vulkan driver or a custom driver (see below).
 - **GAME FILES** — shows whether the game was found, lets you pick any game folder.
-- **CREDITS** — credits and links.
+- **SETTINGS** — launcher music on/off (top of the list), full screen, intro video on/off, FPS counter and FPS lock.
+- **CREDITS** — credits, links, music credit and a build check (official / re-signed).
+
+The website link **www.volvisionmods.com** sits under the logo on the left. When the app starts it plays
+`Download/intro.mp4` (16:9, aspect ratio kept; "TAP TO SKIP" appears after 5 seconds; skipped silently when the file is
+missing) and then loops `Download/dsrbgm.opus` in the launcher only. The music pauses when the app is minimised and never
+plays during the game. A copy of either file placed in `android/app/src/main/assets/` is used when the Download file is absent.
 
 All options are saved to `Download/DSRNative/settings.txt` (you can still edit the file by hand).
 
 ## Touch controls
 
 Left stick, d-pad, A / B / X / Y, L / R / ZL / ZR, + / −, L3 / R3 are drawn over the game. Drag on empty screen
-space to move the camera. A physical controller can be used at the same time.
+space to move the camera.
+
+The controls are drawn in their own overlay window (the game owns the main window's surface, so ordinary views never
+showed). They follow the connected controller automatically (**CONTROLS → HIDE WITH CONTROLLER**): shown when no controller is
+connected, hidden when one connects, shown again when it disconnects, shown temporarily when you touch the screen, and hidden
+again at the next controller button press. Devices with a built-in gamepad count as having a controller.
+
+## Pause menu, layout editor, FPS counter
+
+The small **II** button at the top centre (or the Android Back key) pauses the game and opens the pause menu: **RESUME**,
+**TOUCH CONTROLS** (on/off, opacity, size, **EDIT LAYOUT**, restore default), **FPS COUNTER**, **PERFORMANCE** and quit.
+While paused the game stops advancing and its audio waits. The editor lets you drag each control, tap one to select it and
+change its size and opacity, then SAVE (stored as `touch_layout` in settings.txt) or CANCEL. The dashed rectangle is the
+16:9 game picture; controls are kept clear of camera cut-outs.
+
+The FPS counter has position, size, colour, opacity, text style, background and refresh options (`fps_*` in settings.txt),
+all settable in the launcher and in game. **FPS lock** offers 30 / 45 / 60 only: the game's frame timing in this port cannot
+run faster, so 90 / 120 / unlimited are not offered. The lock is read when the game starts.
+
+## Screen
+
+**SETTINGS → FULL SCREEN** (default on) draws edge to edge under the camera cut-out with the system bars hidden; off keeps the
+bars and avoids the cut-out. The game picture is always fitted to its original 16:9 shape (never stretched).
 
 ## Custom drivers
 
@@ -85,6 +113,8 @@ I have yet to test later areas in the game so don't expect performance to be ent
 - [x] On-screen touch controls
 - [x] Custom Vulkan driver support (Adreno)
 - [x] User-selected game directory
+- [x] Automatic touch controls (hide / show with a controller), pause menu, touch layout editor
+- [x] Configurable FPS counter, full screen / cut-out handling, intro video, launcher music
 - [x] 720p / 1080p
 
 ## Planned features

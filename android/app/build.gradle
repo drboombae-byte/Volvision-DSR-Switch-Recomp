@@ -46,7 +46,11 @@ android {
             jniDebuggable true
         }
         release {
-            minifyEnabled false
+            // R8 shrinks and obfuscates the Java code and drops unused resources. Names the native runtime
+            // looks up through JNI are kept by proguard-rules.pro. The native library is not affected.
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             signingConfig signingConfigs.debug
         }
     }

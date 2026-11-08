@@ -17,6 +17,11 @@
 namespace dsr {
 namespace {
 float* g_game_step = nullptr;  // the game's per-frame time step (scratch page), when patched
+std::atomic<bool> g_paused{false};
+std::atomic<bool> g_limiter_hooked{false};
+std::atomic<uint64_t> g_frames{0};
+using limiter_clock = std::chrono::steady_clock;
+limiter_clock::time_point g_last_frame;
 
 // Replacement for the game's frame limiter, main+0x70bd90 (this, fps): called once per game update on the
 // render thread. Same contract as the original: skip when the engine's global flag says so; sleep until a
@@ -24,9 +29,16 @@ float* g_game_step = nullptr;  // the game's per-frame time step (scratch page),
 // set to the period that actually passed, and the frame-skip state (this+0x31d/0x31e/0x320) is kept clear.
 void FrameLimiter(uint8_t* self, int /*fps*/) {
     const Runtime& rt = GetRuntime();
+    g_frames.fetch_add(1, std::memory_order_relaxed);
+    // Pause menu: hold the render thread here (it drives the game update), then restart the frame timing so
+    // the time spent paused does not become one huge game step.
+    if (g_paused.load(std::memory_order_acquire)) {
+        while (g_paused.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        g_last_frame = {};
+    }
     if (*reinterpret_cast<const int32_t*>(rt.main.base() + 0x251fb4c) != 0) return;
-    using clock = std::chrono::steady_clock;
-    static clock::time_point last;
+    using clock = limiter_clock;
+    clock::time_point& last = g_last_frame;
     const int fps = FrameRateNow();
     const auto period = std::chrono::nanoseconds(1'000'000'000 / fps);
     auto now = clock::now();
@@ -106,6 +118,12 @@ float GameFrameTime() { return g_game_step ? *g_game_step : 1.0f / 30.0f; }
 namespace {
 std::atomic<int> g_movies{0};
 }
+void SetPaused(bool paused) {
+    if (g_paused.exchange(paused) != paused) LOGI("hooks", "game %s", paused ? "paused" : "resumed");
+}
+bool IsPaused() { return g_paused.load(std::memory_order_acquire); }
+bool PauseAvailable() { return g_limiter_hooked.load(); }
+uint64_t FramesCounted() { return g_frames.load(std::memory_order_relaxed); }
 void SetMoviePlaying(bool playing) {
     const int n = playing ? ++g_movies : --g_movies;
     LOGI("hooks", "movie %s: frame rate %d fps", playing ? "started" : "ended", n > 0 ? 30 : std::clamp(GetRuntime().config.target_fps, 30, 60));
@@ -138,6 +156,7 @@ void InstallGameHooks() {
         if (ok) ok = rt.main.HookFunction(0x70bd90, reinterpret_cast<void*>(&FrameLimiter), &err);
         if (ok) {
             g_game_step = step;
+            g_limiter_hooked = true;
             LOGI("hooks", "60 fps: own frame limiter, game time step follows the frame time");
         } else {
             LOGW("hooks", "60 fps patches failed (%s): staying at 30 fps", err.c_str());
@@ -145,6 +164,17 @@ void InstallGameHooks() {
             rt.main.PatchInstruction(0x66c9c8, rt.main.EncodeAdrp(0x66c9c8, 8, reinterpret_cast<uintptr_t>(step)),
                                      0xB00080A8, &err);
             rt.config.target_fps = 30;
+        }
+    }
+    else {
+        // 30 fps: the game keeps its own time step; the limiter is still replaced (same pacing at 30) so the
+        // pause menu can hold the game and the FPS counter has frames to count.
+        std::string err;
+        if (rt.main.HookFunction(0x70bd90, reinterpret_cast<void*>(&FrameLimiter), &err)) {
+            g_limiter_hooked = true;
+            LOGI("hooks", "30 fps: frame limiter hooked (pause and FPS counter support)");
+        } else {
+            LOGW("hooks", "frame limiter hook failed (%s): pause and FPS counter unavailable", err.c_str());
         }
     }
     for (const Hook& h : kHooks) {

@@ -281,6 +281,8 @@ private:
     }
 
     void Play(const int16_t* pcm, size_t frames) {
+        // Pause menu: stop consuming buffers, so the game's audio waits where it was (the device plays silence).
+        while (dsr::IsPaused()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
 #if defined(__ANDROID__)
         if (stream_) {
             while (frames) {

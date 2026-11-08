@@ -15,6 +15,8 @@ import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.DisplayCutout;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -66,6 +68,10 @@ public class LauncherActivity extends Activity {
     private int screen = 0;  // 0 = main menu
     private TextView message;
     private Bitmap logoBitmap;
+    private LauncherMusic music;
+    private IntroView intro;
+    private static boolean sIntroShown = false;  // once per app launch (the launcher process lives as long as the app)
+    private static final String URL_MUSIC = "https://youtu.be/JiQl_0cEF_A?si=y09S9nostlM9sjIn";
 
     // ---------------------------------------------------------------------------------------------
     @Override
@@ -91,8 +97,29 @@ public class LauncherActivity extends Activity {
         root.addView(content, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
         logoBitmap = loadAsset("dsrlogo.png", 768, 768);
-        hideSystemBars();
+        applyDisplayMode();
+        // Keep the menus out from under a punch-hole camera or notch (the banner still fills the whole screen).
+        root.setOnApplyWindowInsetsListener((v, ins) -> {
+            int l = 0, t = 0, r = 0, bt = 0;
+            DisplayCutout dc = ins.getDisplayCutout();
+            if (dc != null) {
+                l = dc.getSafeInsetLeft();
+                t = dc.getSafeInsetTop();
+                r = dc.getSafeInsetRight();
+                bt = dc.getSafeInsetBottom();
+            }
+            if (!cfg.get("fullscreen").equals("1")) {
+                l = Math.max(l, ins.getSystemWindowInsetLeft());
+                t = Math.max(t, ins.getSystemWindowInsetTop());
+                r = Math.max(r, ins.getSystemWindowInsetRight());
+                bt = Math.max(bt, ins.getSystemWindowInsetBottom());
+            }
+            content.setPadding(l, t, r, bt);
+            return ins;
+        });
         showMain();
+        music = new LauncherMusic(this);
+        startIntro();
 
         // First launch: ask for file access right away (game files, settings and drivers live in Download/DSRNative).
         if (!Config.hasAccess(this) && !prefs.getBoolean("asked", false)) {
@@ -104,39 +131,104 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        hideSystemBars();
         cfg = Config.open(this);  // the storage answer may have changed where settings.txt lives
-        if (screen == 0) showMain();
+        applyDisplayMode();
+        if (intro != null) intro.resume();
+        else music.setPlaying(cfg.getBool("music"));  // back from the game or from being minimised
+        if (screen == 0 && intro == null) showMain();
+    }
+
+    @Override
+    protected void onPause() {
+        // Minimised, or the game is starting: no launcher music (the game never plays it).
+        music.pause();
+        if (intro != null) intro.pause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        music.release();
+        super.onDestroy();
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) hideSystemBars();
+        if (hasFocus) applyDisplayMode();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (intro != null && keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
+            intro.finish();  // any button (controller or Back) skips the intro
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
     }
 
     @Override
     public void onBackPressed() {
-        if (screen != 0) showMain();
+        if (intro != null) intro.finish();
+        else if (screen != 0) showMain();
         else super.onBackPressed();
     }
 
+    // ---- intro video ---------------------------------------------------------------------------------
+
+    private void startIntro() {
+        if (sIntroShown) return;
+        sIntroShown = true;  // never twice in one session, whatever happens next
+        if (!cfg.getBool("intro")) {
+            return;
+        }
+        java.io.File f = null;
+        try {
+            f = IntroView.locate(this);
+        } catch (RuntimeException ignored) {
+        }
+        if (f == null) return;  // no intro.mp4 / no file access: straight to the launcher
+        intro = new IntroView(this, f, () -> {
+            root.removeView(intro);
+            intro = null;
+            music.setPlaying(cfg.getBool("music"));
+            showMain();
+        });
+        root.addView(intro, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    /** Immersive full screen (setting "fullscreen"), drawn under the display cut-out; otherwise the bars stay. */
     @SuppressWarnings("deprecation")
-    private void hideSystemBars() {
+    private void applyDisplayMode() {
+        final boolean fs = !Config.open(this).get("fullscreen").equals("0");
         Window w = getWindow();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            android.view.WindowManager.LayoutParams lp = w.getAttributes();
+            lp.layoutInDisplayCutoutMode = !fs ? android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+                    : Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    : android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            w.setAttributes(lp);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            w.setDecorFitsSystemWindows(false);
+            w.setDecorFitsSystemWindows(!fs);
             WindowInsetsController c = w.getInsetsController();
             if (c != null) {
-                c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if (fs) {
+                    c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                } else {
+                    c.show(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                }
             }
         } else {
-            w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+            w.getDecorView().setSystemUiVisibility(fs
+                    ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    : View.SYSTEM_UI_FLAG_VISIBLE);
         }
+        if (root != null) root.requestApplyInsets();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -279,6 +371,12 @@ public class LauncherActivity extends Activity {
             t.addView(sub);
             left.addView(t, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         }
+        TextView site = label("www.volvisionmods.com", 14, GOLD);
+        site.setPaintFlags(site.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+        site.setGravity(Gravity.CENTER);
+        site.setPadding(dp(14), dp(8), dp(14), dp(8));
+        pressable(site, () -> open(URL_SITE));
+        left.addView(site, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
         row.addView(left, new LinearLayout.LayoutParams(0, -1, 1f));
 
         LinearLayout menu = new LinearLayout(this);
@@ -289,7 +387,13 @@ public class LauncherActivity extends Activity {
         menu.addView(menuItem("CONTROLS", this::showControls));
         menu.addView(menuItem("DRIVER", this::showDriver));
         menu.addView(menuItem("GAME FILES", this::showFiles));
+        menu.addView(menuItem("SETTINGS", this::showSettings));
         menu.addView(menuItem("CREDITS", this::showCredits));
+        if (dm.heightPixels / dm.density < 440)  // 7 entries: tighten the rows on short screens
+            for (int i = 0; i < menu.getChildCount(); i++) {
+                View it = menu.getChildAt(i);
+                it.setPadding(it.getPaddingLeft(), dp(5), it.getPaddingRight(), dp(5));
+            }
         message = label("", 12, WARN);
         message.setGravity(Gravity.CENTER);
         message.setPadding(dp(12), dp(10), dp(12), 0);
@@ -325,8 +429,11 @@ public class LauncherActivity extends Activity {
         option(c, "OPACITY", "touch_opacity", new String[] {"30", "45", "60", "80", "100"},
                 new String[] {"30%", "45%", "60%", "80%", "100%"});
         option(c, "SIZE", "touch_scale", new String[] {"80", "100", "115", "130"}, new String[] {"80%", "100%", "115%", "130%"});
+        option(c, "HIDE WITH CONTROLLER", "touch_auto", Options.ONOFF, Options.ONOFF_SHOWN);
         option(c, "CONTROLLER A / B", "face_buttons", new String[] {"label", "position"}, new String[] {"BY LABEL", "BY POSITION"});
-        note(c, "Drag on empty screen space to move the camera. A physical controller works at the same time. "
+        note(c, "Drag on empty screen space to move the camera. With a controller connected the on-screen controls hide by "
+                + "themselves (touch the screen to bring them back, press a controller button to hide them again). "
+                + "Move, resize and fade each control from the pause menu in game: tap the pause button, then TOUCH CONTROLS > EDIT LAYOUT. "
                 + "If A and B feel swapped on your controller, switch CONTROLLER A / B to BY POSITION.");
         showPanel(c);
     }
@@ -640,6 +747,50 @@ public class LauncherActivity extends Activity {
         }
     }
 
+    // ---- settings -----------------------------------------------------------------------------------
+
+    private void showSettings() {
+        screen = 6;
+        LinearLayout c = panel("SETTINGS");
+        // music first, right at the top
+        final LinearLayout[] holder = new LinearLayout[1];
+        holder[0] = row("MUSIC", cfg.getBool("music") ? "ON" : "OFF", GOLD, () -> {
+            boolean on = !cfg.getBool("music");
+            cfg.set("music", on ? "1" : "0");
+            cfg.save();
+            ((TextView) holder[0].findViewWithTag("value")).setText(on ? "ON" : "OFF");
+            music.setPlaying(on);
+        });
+        c.addView(holder[0], new LinearLayout.LayoutParams(-1, -2));
+        option(c, "FULL SCREEN", "fullscreen", Options.ONOFF, Options.ONOFF_SHOWN);
+        option(c, "INTRO VIDEO", "intro", Options.ONOFF, Options.ONOFF_SHOWN);
+        c.addView(row("FPS COUNTER AND FPS LOCK", "", GOLD, this::showFpsSettings), new LinearLayout.LayoutParams(-1, -2));
+        note(c, "FULL SCREEN draws under the camera cut-out and hides the system bars; the game picture always keeps its "
+                + "original 16:9 shape (it is never stretched). The game reads this when you press PLAY. Music plays only here "
+                + "in the launcher, never during the game. The intro plays Download/intro.mp4 and the music is "
+                + "Download/dsrbgm.opus.");
+        showPanel(c);
+        applyDisplayMode();
+    }
+
+    private void showFpsSettings() {
+        screen = 7;
+        LinearLayout c = panel("FPS COUNTER");
+        option(c, "SHOW COUNTER", "fps_counter", Options.ONOFF, Options.ONOFF_SHOWN);
+        option(c, "FPS LOCK", "fps", Options.FPS, Options.FPS_SHOWN);
+        option(c, "POSITION", "fps_pos", Options.FPS_POS, Options.FPS_POS_SHOWN);
+        option(c, "SIZE", "fps_size", Options.FPS_SIZE, Options.FPS_SIZE_SHOWN);
+        option(c, "COLOR", "fps_color", Options.FPS_COLOR, Options.FPS_COLOR_SHOWN);
+        option(c, "OPACITY", "fps_alpha", Options.FPS_ALPHA, Options.FPS_ALPHA_SHOWN);
+        option(c, "TEXT STYLE", "fps_style", Options.FPS_STYLE, Options.FPS_STYLE_SHOWN);
+        option(c, "BACKGROUND", "fps_bg", Options.ONOFF, Options.ONOFF_SHOWN);
+        option(c, "REFRESH", "fps_interval", Options.FPS_INTERVAL, Options.FPS_INTERVAL_SHOWN);
+        note(c, "The counter shows the frames the game really runs. FPS LOCK offers 30, 45 and 60: this port's frame timing "
+                + "cannot go higher (90 / 120 / unlimited would run the game too fast), so those are not offered. The same "
+                + "options are in the pause menu during play.");
+        showPanel(c);
+    }
+
     // ---- credits ----------------------------------------------------------------------------------
 
     private void showCredits() {
@@ -659,6 +810,11 @@ public class LauncherActivity extends Activity {
         c.addView(row("WEBSITE", "www.volvisionmods.com", GOLD, () -> open(URL_SITE)), new LinearLayout.LayoutParams(-1, -2));
         c.addView(row("TELEGRAM", "t.me/drboombae", GOLD, () -> open(URL_TELEGRAM)), new LinearLayout.LayoutParams(-1, -2));
         c.addView(row("YOUTUBE", "youtube.com/@volyre", GOLD, () -> open(URL_YOUTUBE)), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("MUSIC", "Boombae Music", GOLD, () -> open(URL_MUSIC)), new LinearLayout.LayoutParams(-1, -2));
+        note(c, "Boombae Music - DIABL\u00D3S: Dark Is The Night (tap MUSIC to open it on YouTube).");
+        int sig = Integrity.signatureState(this);
+        c.addView(row("BUILD", sig == 1 ? "OFFICIAL" : sig == 0 ? "RE-SIGNED" : "UNKNOWN", sig == 0 ? WARN : DIM, null),
+                new LinearLayout.LayoutParams(-1, -2));
         note(c, "No game files are included. You need your own legal copy of Dark Souls: Remastered for Nintendo Switch. "
                 + "Dark Souls is a trademark of FromSoftware and Bandai Namco Entertainment. This project is not affiliated "
                 + "with or endorsed by them.");
