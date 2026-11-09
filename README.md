@@ -77,6 +77,16 @@ run faster, so 90 / 120 / unlimited are not offered. The lock is read when the g
 - **1080p diagnostics**: the log now lists every big render target the game creates (`render target WxH ...`), so a 1080p log
   shows which targets exist and whether any failed to create.
 
+## Offset finder (for modders)
+
+Pause menu > **OFFSET FINDER** is a small memory scanner for finding where the game keeps a value (HP, stamina, souls...):
+first scan for a number the game shows, let it change, scan again with the new number (or CHANGED / DECREASED ...), repeat
+until a few addresses are left, then **WRITE REPORT**. The report (`Download/DSRNative/offsets/scan_*.txt`) lists the addresses as
+`main+0x...` image offsets (the same offsets as in Ghidra), the memory around each one (max HP, stamina and so on usually
+sit next to the HP), and the static pointer chains (`main+S -> +a -> +b`) that survive a restart. **DUMP MAIN DATA** writes the
+writable part of the main image. The finder only reads memory; it never writes to the game. The engine is
+`src/runtime/memscan.cpp` and is covered by the `memscan` test.
+
 ## Screen
 
 **SETTINGS → FULL SCREEN** (default on) draws edge to edge under the camera cut-out with the system bars hidden; off keeps the

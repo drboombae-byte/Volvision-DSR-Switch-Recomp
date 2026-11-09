@@ -52,6 +52,13 @@ bool GuestHeapContains(const void* p) {
     return g_heap_base && a >= g_heap_base && a < g_heap_base + g_heap_size;
 }
 
+bool GuestHeapRange(uintptr_t* base, size_t* size) {
+    if (!g_heap_base || !g_heap_size) return false;
+    *base = g_heap_base;
+    *size = g_heap_size;
+    return true;
+}
+
 }  // namespace dsr::hle::os
 
 using namespace dsr::hle::os;

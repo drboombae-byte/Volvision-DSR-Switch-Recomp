@@ -38,6 +38,7 @@
 #include "hle/nvn/backend.h"
 #include "hle/nvn/vk_loader.h"
 #include "hle/video.h"
+#include "runtime/memscan.h"
 #include "runtime/runtime.h"
 
 namespace {
@@ -507,6 +508,7 @@ void StartGame(android_app* app) {
     mkdir(cfg.save_dir.c_str(), 0775);
     mkdir(cfg.cache_dir.c_str(), 0775);
     LoadSettings(base + "/settings.txt", &cfg);
+    dsr::memscan::SetOutputDir(base + "/offsets");
     if (!g_game_dir_override.empty()) {
         LOGI(kTag, "game folder chosen in the launcher: %s", g_game_dir_override.c_str());
         cfg.game_dir = g_game_dir_override;
@@ -553,18 +555,78 @@ void StartGame(android_app* app) {
     }).detach();
 }
 
+// Offset finder (pause menu): commands come from Java static fields, the work runs on its own thread, the answer
+// is copied back into Java fields by the poll thread.
+struct ScanFields {
+    jfieldID seq = nullptr, cmd = nullptr, type = nullptr, mode = nullptr, value = nullptr;
+    jfieldID count = nullptr, busy = nullptr, msg = nullptr;
+};
+std::atomic<bool> g_scan_busy{false}, g_scan_dirty{false};
+std::mutex g_scan_mutex;
+std::string g_scan_msg;
+std::atomic<uint64_t> g_scan_count{0};
+
+void StartScan(int cmd, int type, int mode, double value) {
+    if (g_scan_busy.exchange(true)) return;  // one at a time
+    std::thread([=] {
+        using namespace dsr::memscan;
+        std::string r;
+        Scanner& s = Instance();
+        switch (cmd) {
+            case 1: r = s.First(type == 1 ? Type::kFloat : Type::kInt, value); break;
+            case 2: r = s.Next(Mode(std::clamp(mode, 0, 4)), value); break;
+            case 3: r = s.Report(); break;
+            case 4: r = s.DumpStatics(); break;
+            case 5: s.Reset(); r = "scan cleared"; break;
+            default: r = "?"; break;
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_scan_mutex);
+            g_scan_msg = r;
+        }
+        g_scan_count = s.Count();
+        g_scan_dirty = true;
+        g_scan_busy = false;
+    }).detach();
+}
+
 // Reads the state of the Java touch overlay (static fields of GameActivity) ~250 times a second.
 void TouchPollThread(android_app* app, jclass cls, jfieldID f_on, jfieldID f_buttons, jfieldID f_axes[4],
-                     jfieldID f_paused, jfieldID f_frames, jfieldID f_pad, jfieldID f_display) {
+                     jfieldID f_paused, jfieldID f_frames, jfieldID f_pad, jfieldID f_display, const ScanFields* sf) {
     JavaVM* vm = app->activity->vm;
     JNIEnv* env = nullptr;
     if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
     bool was_on = false;
     int tick = 0;
     uint64_t last_pad = ~0ull;
+    jint last_seq = sf && sf->seq ? env->GetStaticIntField(cls, sf->seq) : 0;
     while (!app->destroyRequested) {
         // Pause flag (Java -> native) and counters (native -> Java), about 4 times a second for the counters.
         if (f_paused) dsr::SetPaused(env->GetStaticBooleanField(cls, f_paused) == JNI_TRUE);
+        if (sf && sf->seq && (tick & 7) == 0) {
+            const jint seq = env->GetStaticIntField(cls, sf->seq);
+            if (seq != last_seq) {
+                last_seq = seq;
+                StartScan(env->GetStaticIntField(cls, sf->cmd), env->GetStaticIntField(cls, sf->type),
+                          env->GetStaticIntField(cls, sf->mode), env->GetStaticDoubleField(cls, sf->value));
+                if (sf->busy) env->SetStaticBooleanField(cls, sf->busy, JNI_TRUE);
+            }
+            if (g_scan_dirty.exchange(false)) {
+                std::string m;
+                {
+                    std::lock_guard<std::mutex> lk(g_scan_mutex);
+                    m = g_scan_msg;
+                }
+                if (sf->msg) {
+                    jstring js = env->NewStringUTF(m.c_str());
+                    env->SetStaticObjectField(cls, sf->msg, js);
+                    env->DeleteLocalRef(js);
+                }
+                if (sf->count) env->SetStaticLongField(cls, sf->count, jlong(g_scan_count.load()));
+                if (sf->busy) env->SetStaticBooleanField(cls, sf->busy, JNI_FALSE);
+                if (env->ExceptionCheck()) env->ExceptionClear();
+            }
+        }
         if (f_display) {  // display mode switched from the pause menu: the presenter reads it every frame
             const int mode = env->GetStaticIntField(cls, f_display);
             if (mode >= 0 && mode <= 2) dsr::GetRuntime().config.display_mode = mode;
@@ -614,6 +676,7 @@ void StartTouchPolling(android_app* app) {
     jclass cls = local ? static_cast<jclass>(env->NewGlobalRef(local)) : nullptr;
     static jfieldID axes[4];
     jfieldID on = nullptr, buttons = nullptr, paused = nullptr, frames = nullptr, pad = nullptr, display = nullptr;
+    static ScanFields scan;
     if (cls) {
         on = env->GetStaticFieldID(cls, "sTouchOn", "Z");
         buttons = env->GetStaticFieldID(cls, "sTouchButtons", "J");
@@ -633,13 +696,27 @@ void StartTouchPolling(android_app* app) {
         if (env->ExceptionCheck()) { env->ExceptionClear(); pad = nullptr; }
         display = env->GetStaticFieldID(cls, "sDisplayMode", "I");
         if (env->ExceptionCheck()) { env->ExceptionClear(); display = nullptr; }
+        auto field = [&](const char* name, const char* sig) {
+            jfieldID id = env->GetStaticFieldID(cls, name, sig);
+            if (env->ExceptionCheck()) { env->ExceptionClear(); id = nullptr; }
+            return id;
+        };
+        scan.seq = field("sScanSeq", "I");
+        scan.cmd = field("sScanCmd", "I");
+        scan.type = field("sScanType", "I");
+        scan.mode = field("sScanMode", "I");
+        scan.value = field("sScanValue", "D");
+        scan.count = field("sScanCount", "J");
+        scan.busy = field("sScanBusy", "Z");
+        scan.msg = field("sScanMsg", "Ljava/lang/String;");
+        if (!scan.cmd || !scan.type || !scan.mode || !scan.value) scan.seq = nullptr;  // incomplete: finder off
     }
     if (attached_here) vm->DetachCurrentThread();
     if (failed) {
         LOGW(kTag, "touch controls: fields not found");
         return;
     }
-    std::thread(TouchPollThread, app, cls, on, buttons, axes, paused, frames, pad, display).detach();
+    std::thread(TouchPollThread, app, cls, on, buttons, axes, paused, frames, pad, display, &scan).detach();
 }
 
 int32_t AxisToStick(float v) {

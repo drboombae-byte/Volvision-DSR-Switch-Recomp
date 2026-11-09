@@ -28,6 +28,7 @@ final class PauseMenuView extends FrameLayout {
         void onResetTouchLayout();  // restore the default layout
         void onFpsChanged();        // an fps_* option changed
         void onDisplayChanged();    // display_mode changed
+        void onScan(int cmd, int type, int mode, double value);  // offset finder command (see GameActivity.sScanCmd)
         void onQuit();
     }
 
@@ -175,6 +176,7 @@ final class PauseMenuView extends FrameLayout {
         col.addView(menuItem("DISPLAY", BONE, this::showDisplay));
         col.addView(menuItem("FPS COUNTER", BONE, this::showFps));
         col.addView(menuItem("PERFORMANCE", BONE, this::showPerf));
+        col.addView(menuItem("OFFSET FINDER", BONE, this::showFinder));
         col.addView(menuItem("QUIT TO LAUNCHER", WARN, host::onQuit));
         ScrollView sv = new ScrollView(getContext());
         sv.setVerticalScrollBarEnabled(false);
@@ -253,6 +255,66 @@ final class PauseMenuView extends FrameLayout {
         note(c, "These are read when the game starts: they apply the next time you press PLAY. Only 30, 45 and 60 FPS "
                 + "are offered because the game's timing cannot run any faster in this port.");
         show(c, true);
+    }
+
+    // ---- offset finder -------------------------------------------------------------------------------------
+
+    private TextView finderStatus;
+    private final Runnable finderRefresh = new Runnable() {
+        @Override
+        public void run() {
+            if (screen != 6 || finderStatus == null) return;
+            finderStatus.setText((GameActivity.sScanBusy ? "WORKING... " : "") + GameActivity.sScanMsg
+                    + "   [" + GameActivity.sScanCount + " ADDRESSES]");
+            postDelayed(this, 300);
+        }
+    };
+
+    private void askNumber(String title, boolean decimal, java.util.function.DoubleConsumer then) {
+        final android.widget.EditText edit = new android.widget.EditText(getContext());
+        edit.setSingleLine(true);
+        edit.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
+                | (decimal ? android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL : 0));
+        new android.app.AlertDialog.Builder(getContext(), android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle(title)
+                .setView(edit)
+                .setPositiveButton(android.R.string.ok, (d, w) -> {
+                    try {
+                        then.accept(Double.parseDouble(edit.getText().toString().trim()));
+                    } catch (NumberFormatException ignored) {
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void showFinder() {
+        screen = 6;
+        LinearLayout c = panel("OFFSET FINDER");
+        finderStatus = label("", 13, GOLD);
+        finderStatus.setPadding(dp(8), dp(4), dp(8), dp(10));
+        c.addView(finderStatus, new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("FIRST SCAN: WHOLE NUMBER", "", GOLD, () -> askNumber("Value shown in the game (e.g. HP)", false,
+                v -> host.onScan(1, 0, 0, v))), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("FIRST SCAN: DECIMAL", "", GOLD, () -> askNumber("Value (decimal)", true,
+                v -> host.onScan(1, 1, 0, v))), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("NEXT: NEW VALUE", "", BONE, () -> askNumber("New value", true,
+                v -> host.onScan(2, 0, 0, v))), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("NEXT: CHANGED", "", BONE, () -> host.onScan(2, 0, 1, 0)), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("NEXT: UNCHANGED", "", BONE, () -> host.onScan(2, 0, 2, 0)), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("NEXT: INCREASED", "", BONE, () -> host.onScan(2, 0, 3, 0)), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("NEXT: DECREASED", "", BONE, () -> host.onScan(2, 0, 4, 0)), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("WRITE REPORT", "", GOLD, () -> host.onScan(3, 0, 0, 0)), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("DUMP MAIN DATA", "", BONE, () -> host.onScan(4, 0, 0, 0)), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("CLEAR", "", WARN, () -> host.onScan(5, 0, 0, 0)), new LinearLayout.LayoutParams(-1, -2));
+        note(c, "Finds where the game keeps a value (HP, stamina...). 1) Read the number in the game (status screen shows "
+                + "HP), pause, FIRST SCAN with it. 2) Resume, let the number change, pause, NEXT: NEW VALUE with the new "
+                + "number. Repeat until a few addresses are left (UNCHANGED / DECREASED help). 3) WRITE REPORT. The report "
+                + "and the dump are saved in Download/DSRNative/offsets/: send them to the modder. Nothing is written to "
+                + "the game's memory. Use a whole-number value that is not too common (not 0 or 1).");
+        show(c, true);
+        removeCallbacks(finderRefresh);
+        post(finderRefresh);
     }
 
     boolean onBack() {

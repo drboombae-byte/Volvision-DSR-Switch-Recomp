@@ -18,6 +18,7 @@
 #include "loader/dynamic_thunks.h"
 #include "loader/nso.h"
 #include "loader/sha256.h"
+#include "runtime/memscan.h"
 
 static int g_failures = 0;
 #define CHECK(cond)                                                              \
@@ -515,6 +516,30 @@ static void TestAbi() {
 }
 #endif
 
+static void TestMemscan() {
+    using namespace dsr::memscan;
+    std::vector<uint8_t> heap(1 << 20), stat(1 << 16);
+    const uintptr_t H = (uintptr_t(heap.data()) + 15) & ~uintptr_t(15), S = (uintptr_t(stat.data()) + 15) & ~uintptr_t(15);
+    const uintptr_t obj = H + 0x4000;
+    *(int32_t*)(obj + 0xd8) = 450;
+    *(int32_t*)(H + 0x9000) = 450;  // a value that never changes
+    *(uint64_t*)(S + 0x1000) = obj;  // main+0x1000 -> object
+    Env e;
+    e.main_base = S;
+    e.main_size = 1 << 16;
+    e.statics = {{S, S + 0x4000}};
+    e.heap = {{H, H + (1 << 19)}};
+    e.out_dir = "/tmp";
+    Scanner sc(e);
+    sc.First(Type::kInt, 450);
+    CHECK(sc.Count() == 2);
+    *(int32_t*)(obj + 0xd8) = 380;
+    sc.Next(Mode::kExact, 380);
+    CHECK(sc.Count() == 1);
+    sc.Next(Mode::kChanged, 0);  // nothing changed since the last scan
+    CHECK(sc.Count() == 0);
+}
+
 int main() {
     struct T { const char* name; void (*fn)(); } tests[] = {
         {"lz4", TestLz4},
@@ -525,6 +550,7 @@ int main() {
         {"nvn_commands", TestNvnCommands},
         {"shader_translator", TestShaderTranslator},
         {"block_linear", TestBlockLinear},
+        {"memscan", TestMemscan},
 #if defined(__aarch64__)
         {"abi_arm64", TestAbi},
 #endif

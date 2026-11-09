@@ -59,6 +59,13 @@ public class GameActivity extends NativeActivity {
     public static volatile long sPadActivity = 0;
     // Display mode (0 fit 16:9, 1 21:9, 2 stretch): the native presenter follows this while the game runs.
     public static volatile int sDisplayMode = 0;
+    // Offset finder (pause menu > OFFSET FINDER): commands go to native code, which answers in sScanMsg / sScanCount.
+    // sScanCmd: 1 first scan, 2 next scan, 3 write report, 4 dump main data, 5 clear. Bump sScanSeq to send.
+    public static volatile int sScanSeq = 0, sScanCmd = 0, sScanType = 0, sScanMode = 0;
+    public static volatile double sScanValue = 0;
+    public static volatile long sScanCount = 0;
+    public static volatile boolean sScanBusy = false;
+    public static volatile String sScanMsg = "";
 
     public static int storageAccess() {
         return sStorage;
@@ -294,6 +301,16 @@ public class GameActivity extends NativeActivity {
                 cfg = Config.open(GameActivity.this);
                 sDisplayMode = displayModeOf(cfg);
                 touch.setAspectMode(sDisplayMode);
+            }
+            @Override public void onScan(int cmd, int type, int mode, double value) {
+                if (sScanBusy) return;
+                sScanCmd = cmd;
+                sScanType = type;
+                sScanMode = mode;
+                sScanValue = value;
+                sScanMsg = "WORKING...";
+                sScanBusy = true;
+                sScanSeq++;
             }
             @Override public void onQuit() { confirmQuit(); }
         });
