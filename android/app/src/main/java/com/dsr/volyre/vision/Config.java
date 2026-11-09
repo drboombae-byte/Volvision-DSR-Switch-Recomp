@@ -18,7 +18,7 @@ import java.util.Map;
 final class Config {
     // key, default value, explanation written into the file
     private static final String[][] KNOWN = {
-        {"resolution", "720", "resolution: 720 = handheld mode (720p), 1080 = docked mode (1080p, heavier)"},
+        {"resolution", "720", "resolution: always 720 (handheld mode); 1080p was removed"},
         {"fps", "60", "fps: frame rate cap, 30 to 60"},
         {"gamma", "1.00", "gamma: extra display gamma (1.0 = as the game draws it; 1.2 - 1.6 lifts dark areas)"},
         {"exposure", "1.37", "exposure: scene exposure before tone mapping (1.0 = as the game draws it)"},

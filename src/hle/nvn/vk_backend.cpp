@@ -299,6 +299,19 @@ uint64_t Fnv(const void* p, size_t n, uint64_t h = 1469598103934665603ull) {
     for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
     return h;
 }
+// Whole-content hash, eight bytes at a time (change detection of small and medium textures).
+uint64_t WordHash(const uint8_t* p, size_t n) {
+    uint64_t h = 0x9E3779B97F4A7C15ull ^ n;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, p + i, 8);
+        h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 32;
+    }
+    for (; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
 // Incremental 64-bit FNV-1a for cache keys (no allocation).
 struct Key64 {
     uint64_t h = 1469598103934665603ull;
@@ -331,6 +344,8 @@ struct Image {
     // lists later (up to kMaxCheckInterval); a change, or an explicit MarkTextureDirty, resets that.
     bool cpu_source = false;
     uint64_t sample_hash = 0;
+    uint64_t full_hash = 0;  // hash of ALL of the texture's memory (small / medium textures), see FullHashOf()
+    bool has_full = false;
     uint64_t checked_in_list = 0;
     uint64_t next_check_list = 0;
     uint32_t check_interval = 1;
@@ -635,6 +650,7 @@ public:
         StartRecorder();
         ResetTransient();
         list_counter_++;
+        full_hash_budget_ = kFullHashBudget;
         MaybeArmCapture();
         ApplyDirtyMarks();
         if (!watched_copies_.empty()) CheckWatchedCopies();
@@ -690,6 +706,13 @@ public:
     std::vector<uint64_t> dirty_queue_;
     std::atomic<bool> dirty_pending_{false};
     static constexpr uint32_t kMaxCheckInterval = 16;
+    // The sparse sample hash can miss a change that only touches a small part of a texture (an icon or glyph written
+    // into a UI atlas): the picture then shows stale, faded squares. Textures up to kFullHashMax bytes are therefore
+    // also hashed completely when they are checked, within a per-command-list budget so frame time stays flat.
+    static constexpr size_t kFullHashMax = 1u << 20;
+    static constexpr size_t kFullHashBudget = 2u << 20;
+    size_t full_hash_budget_ = kFullHashBudget;
+    uint64_t missed_by_sparse_ = 0;
     void MarkTextureDirty(uint64_t addr) override {
         std::lock_guard<std::mutex> lk(dirty_mutex_);
         dirty_queue_.push_back(addr);
@@ -754,6 +777,7 @@ public:
         img.written = true;
         img.cpu_source = true;
         img.sample_hash = SampleHash(t);
+        img.has_full = false;
         img.checked_in_list = list_counter_;
         frames_uploaded_++;
         {
@@ -1713,8 +1737,29 @@ private:
             const bool big = size_t(img->width) * img->height >= 512 * 512;
             if (big) big_checks_++;
             if (SampleHash(t) == img->sample_hash) {
-                img->check_interval = std::min<uint32_t>(img->check_interval * 2, kMaxCheckInterval);
-                img->next_check_list = list_counter_ + img->check_interval;
+                bool changed_unseen = false;
+                uint64_t fh = 0;
+                const size_t bytes = ComputeLayout(t.tex).total;
+                if (bytes && bytes <= kFullHashMax && bytes <= full_hash_budget_ && FullHashOf(t, &fh)) {
+                    full_hash_budget_ -= bytes;
+                    if (!img->has_full) {
+                        img->full_hash = fh;  // first full look: this is the reference from now on
+                        img->has_full = true;
+                    } else if (fh != img->full_hash) {
+                        changed_unseen = true;
+                    }
+                }
+                if (changed_unseen) {
+                    // Only part of the texture changed, in a spot the sparse sample does not touch.
+                    missed_by_sparse_++;
+                    Upload(*img, t);
+                    if (missed_by_sparse_ <= 8 || missed_by_sparse_ % 200 == 0)
+                        LOGI(kTag, "texture %dx%d format %d changed in an unsampled area: re-uploaded (%llu so far)",
+                             img->width, img->height, img->nvn_format, (unsigned long long)missed_by_sparse_);
+                } else {
+                    img->check_interval = std::min<uint32_t>(img->check_interval * 2, kMaxCheckInterval);
+                    img->next_check_list = list_counter_ + img->check_interval;
+                }
             } else {
                 if (big) big_changes_++;
                 Upload(*img, t);
@@ -1864,6 +1909,14 @@ private:
     }
 
     // Cheap change detector for game-memory textures: 64 bytes at 64 spots plus both ends.
+    // Hash of all of the texture's memory; false when it is too big or outside known memory.
+    bool FullHashOf(const TexRef& t, uint64_t* out) {
+        const size_t total = ComputeLayout(t.tex).total;
+        if (!total || total > kFullHashMax || !GuestRangeValid(t.addr, total)) return false;
+        *out = WordHash(reinterpret_cast<const uint8_t*>(t.addr), total);
+        return true;
+    }
+
     uint64_t SampleHash(const TexRef& t) {
         const size_t total = ComputeLayout(t.tex).total;
         if (!total || !GuestRangeValid(t.addr, total)) return 0;
@@ -1884,6 +1937,7 @@ private:
         img.uploaded = true;
         img.cpu_source = true;
         img.sample_hash = SampleHash(t);
+        img.has_full = FullHashOf(t, &img.full_hash);
         img.checked_in_list = list_counter_;
         img.check_interval = 1;
         img.next_check_list = list_counter_ + 1;
@@ -2927,6 +2981,7 @@ private:
         // by a copy at start-up, then rewritten in place): watch that memory from here on, like an upload.
         img->cpu_source = true;
         img->sample_hash = SampleHash(ci.dst);
+        img->has_full = false;
         img->checked_in_list = list_counter_;
         img->check_interval = 1;
         img->next_check_list = list_counter_ + 1;

@@ -22,7 +22,7 @@ Opening the app shows a boot screen (the game does **not** start by itself). Fro
 
 - **PLAY** — starts the game (it runs in its own process; backing out returns to the launcher).
 - **GRAPHICS** — quality preset (very low to ultra: texture quality + filtering), display mode (original 16:9 / 21:9 /
-  stretch), texture quality, anisotropic filtering, scaling filter, resolution (720p handheld / 1080p docked), frame rate cap (30 / 45 / 60), gamma, exposure,
+  stretch), texture quality, anisotropic filtering, scaling filter, frame rate cap (30 / 45 / 60), gamma, exposure,
   frame presentation mode (mailbox / fifo / fifo relaxed / immediate), async shader compiling, threaded rendering,
   performance cores, render thread pinning, audio smoothing.
 - **CONTROLS** — on-screen touch controls (on/off, opacity, size) and the controller A/B layout.
@@ -64,18 +64,17 @@ run faster, so 90 / 120 / unlimited are not offered. The lock is read when the g
 ## Graphics presets, display modes, camera
 
 - **Quality presets** set texture quality (a mip LOD bias added to every sampler: 1.5 very low … 0 high, -0.25 ultra) and
-  anisotropic filtering (off / 2x … 16x) in the renderer; both can also be set one by one. Resolution stays a separate choice.
+  anisotropic filtering (off / 2x … 16x) in the renderer; both can also be set one by one.
 - **Display mode**: *original 16:9* (default, never stretched), *21:9 (stretched)* and *stretch to fill*. The game only
   draws 16:9, so the last two scale the finished picture; a real ultrawide view needs the game's camera projection and UI
   patched, which is not done. It can be changed from the pause menu while playing.
 - **Touch camera**: a swipe turns the camera by finger speed (like a trackpad) and stops when the finger stops; sensitivity,
   horizontal / vertical sensitivity, smoothing and inversion are in CONTROLS and in the pause menu.
 - **Not offered, on purpose**: render scale and shadow quality (the game picks its own render resolution and shadow
-  settings from the 720p / 1080p mode), frame generation and FSR (the renderer ends in a plain image blit with no motion
+  settings; it always runs at 720p), frame generation and FSR (the renderer ends in a plain image blit with no motion
   vectors; adding either would need new compute pipelines and would add input latency), and cheats (they need memory
   addresses of this game build, which the project does not contain).
-- **1080p diagnostics**: the log now lists every big render target the game creates (`render target WxH ...`), so a 1080p log
-  shows which targets exist and whether any failed to create.
+- **Render-target diagnostics**: the log lists every big render target the game creates (`render target WxH ...`).
 
 ## Offset finder (for modders)
 
@@ -86,6 +85,19 @@ until a few addresses are left, then **WRITE REPORT**. The report (`Download/DSR
 sit next to the HP), and the static pointer chains (`main+S -> +a -> +b`) that survive a restart. **DUMP MAIN DATA** writes the
 writable part of the main image. The finder only reads memory; it never writes to the game. The engine is
 `src/runtime/memscan.cpp` and is covered by the `memscan` test.
+
+## Stale UI squares
+
+Faded square patches in the UI came from textures that changed only in a small area (an icon or glyph written into an atlas):
+the quick change check samples a few spots and missed them. Textures up to 1 MB are now also hashed completely when they are
+checked (2 MB of hashing per command list at most) and re-uploaded when only an unsampled part changed; the log says
+`changed in an unsampled area` each time this happens.
+
+## Update channel
+
+The launcher checks `volvision-api...workers.dev/api/update-check` once per start (in the background, 7 s timeout, silent
+when offline) and offers "Update Now" (opens the store page in the browser) when a newer version exists. Implemented in
+`VolvisionUpdateChannel.java`; the app version is `versionName` (`1.0.<build number>`).
 
 ## Screen
 
@@ -121,7 +133,7 @@ Tested areas have been the Undead Burg, Firelink Shrine, and the Undead Asylum. 
 > [!IMPORTANT]
 > Expect texture flickering and stuttering upon rendering in new areas. This will most likely happen the first time you load the game. Once loaded there should be no more glitching.
 
-Runs at the Switch's handheld resolution of 720p by default; 1080p (docked mode) can be chosen in GRAPHICS.
+Runs at the Switch's handheld resolution of 720p. The 1080p (docked) mode was removed: it rendered broken.
 
 The game is mostly playable with a very stable **60FPS** in all of my testing. Temps average around the **60c~** mark, and RAM usage is low. There are however, many minor graphical glitches that will be hopefully ironed out on later releases.
 
@@ -143,7 +155,7 @@ I have yet to test later areas in the game so don't expect performance to be ent
 - [x] User-selected game directory
 - [x] Automatic touch controls (hide / show with a controller), pause menu, touch layout editor
 - [x] Configurable FPS counter, full screen / cut-out handling, intro video, launcher music
-- [x] 720p / 1080p
+- [x] 720p (1080p removed)
 
 ## Planned features
 - [ ] Higher quality audio patch

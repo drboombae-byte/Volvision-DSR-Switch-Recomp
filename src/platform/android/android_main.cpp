@@ -354,7 +354,7 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
         if (!ParseSettingLine(line, &key, &value)) continue;
         const int v = atoi(value.c_str());
         if (key == "fps") cfg->target_fps = std::clamp(v, 30, 60);
-        else if (key == "resolution") cfg->docked = v >= 1000;  // 720 = handheld mode, 1080 = docked mode
+        else if (key == "resolution") cfg->docked = false;  // 1080p (docked mode) was removed: always 720p handheld mode
         else if (key == "async_pipelines") cfg->async_pipelines = v != 0;
         else if (key == "auto_capture") cfg->auto_capture = v != 0;
         else if (key == "profile") cfg->profile = v != 0;

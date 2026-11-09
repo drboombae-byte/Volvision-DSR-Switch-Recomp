@@ -4,6 +4,7 @@
     <!-- Game files, saves, settings and custom drivers live in Download/DSRNative: reading files the app did not
          create there (the game copied in by the user) needs "All files access" on Android 11+, or storage
          permission before. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />

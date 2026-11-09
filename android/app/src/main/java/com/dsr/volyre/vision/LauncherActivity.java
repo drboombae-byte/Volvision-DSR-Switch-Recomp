@@ -176,6 +176,13 @@ public class LauncherActivity extends Activity {
 
     // ---- intro video ---------------------------------------------------------------------------------
 
+    private void checkUpdates() {
+        try {
+            VolvisionUpdateChannel.checkForUpdates(this);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
     private void startIntro() {
         if (sIntroShown) return;
         sIntroShown = true;  // never twice in one session, whatever happens next
@@ -186,12 +193,16 @@ public class LauncherActivity extends Activity {
             have = IntroView.available(this);
         } catch (RuntimeException ignored) {
         }
-        if (!have) return;
+        if (!have) {
+            checkUpdates();
+            return;
+        }
         intro = new IntroView(this, () -> {
             root.removeView(intro);
             intro = null;
             music.setPlaying(cfg.getBool("music"));
             showMain();
+            checkUpdates();  // after the intro, so the dialog never covers the video
         });
         root.addView(intro, new FrameLayout.LayoutParams(-1, -1));
     }
@@ -404,7 +415,6 @@ public class LauncherActivity extends Activity {
     private void showGraphics() {
         screen = 1;
         LinearLayout c = panel("GRAPHICS");
-        option(c, "RESOLUTION", "resolution", new String[] {"720", "1080"}, new String[] {"720P HANDHELD", "1080P DOCKED"});
         presetRow(c);
         option(c, "DISPLAY MODE", "display_mode", Options.DISPLAY, Options.DISPLAY_SHOWN);
         option(c, "TEXTURE QUALITY", "tex_bias", Options.TEX_BIAS, Options.TEX_BIAS_SHOWN);
@@ -421,11 +431,11 @@ public class LauncherActivity extends Activity {
         option(c, "PERFORMANCE CORES", "fast_cores", ONOFF, ONOFF_SHOWN);
         option(c, "PIN RENDER THREAD", "pin_render_thread", ONOFF, ONOFF_SHOWN);
         option(c, "AUDIO SMOOTHING", "audio_smooth", ONOFF, ONOFF_SHOWN);
-        note(c, "QUALITY PRESET sets TEXTURE QUALITY and FILTERING together (resolution is chosen separately). The game draws "
+        note(c, "QUALITY PRESET sets TEXTURE QUALITY and FILTERING together . The game draws "
                 + "in 16:9 only: 21:9 and STRETCH scale the finished picture, they do not widen the game's camera or menus. "
-                + "Render scale, shadow quality and frame generation are not offered: the game decides its own render "
-                + "resolution (720p / 1080p) and shadows, and this renderer has no frame generation. "
-                + "1080P runs the game in its docked mode and is much heavier. Lower the frame rate cap for a steadier "
+                + "The game runs at 720p. Render scale, shadow quality and frame generation are not offered: the game decides "
+                + "its own render resolution and shadows, and this renderer has no frame generation. "
+                + "Lower the frame rate cap for a steadier "
                 + "image in heavy areas. Texture flicker and stutter in new areas is normal on the first run.");
         showPanel(c);
     }
