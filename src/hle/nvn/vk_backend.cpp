@@ -44,6 +44,7 @@
 #include "hle/nvn/backend.h"
 #include "runtime/runtime.h"
 #include "hle/nvn/layout.h"
+#include "hle/nvn/bc_decode.h"  // DSR_PATCH_7
 #include "hle/os/os.h"
 #include "hle/nvn/shader/translator.h"
 #include "hle/nvn/state.h"
@@ -92,8 +93,22 @@ VkFormat SrgbTwin(VkFormat f) {
     }
 }
 
+// GPU has no BC texture support: BC textures are decoded on the CPU into these formats.
+bool g_bc_decode = false;
+std::vector<VkFormat> DecodedCandidates(int f) {
+    switch (f) {
+        case 69: case 70: case 71: case 72: case 78: return {VK_FORMAT_R8G8B8A8_SRGB};
+        case 73: return {VK_FORMAT_R8_UNORM};
+        case 74: return {VK_FORMAT_R8_SNORM};
+        case 75: return {VK_FORMAT_R8G8_UNORM};
+        case 76: return {VK_FORMAT_R8G8_SNORM};
+        case 79: case 80: return {VK_FORMAT_R16G16B16A16_SFLOAT};
+        default: return {VK_FORMAT_R8G8B8A8_UNORM};
+    }
+}
 // NVN format -> candidate Vulkan formats for images, best first.
 std::vector<VkFormat> ImageCandidates(int f) {
+    if (g_bc_decode && f >= 65 && f <= 80) return DecodedCandidates(f);
     switch (f) {
         case 1: return {VK_FORMAT_R8_UNORM};
         case 2: return {VK_FORMAT_R8_SNORM};
@@ -337,6 +352,8 @@ struct Image {
     VkImageAspectFlags aspect = 0;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkFormatFeatureFlags features = 0;
+    bool decoded = false;  // BC texture kept decoded (GPU without BC support)
+    uint32_t dec_bpp = 0;
     bool written = false;  // has the GPU (or an upload) put anything in it
     bool uploaded = false;
     // Contents came from game memory (not rendered by the GPU): re-uploaded when the game rewrites the
@@ -1288,6 +1305,8 @@ private:
         en.geometryShader = have.features.geometryShader;  // gl_PrimitiveID in fragment shaders
         en.shaderStorageImageWriteWithoutFormat = have.features.shaderStorageImageWriteWithoutFormat;
         features_ = en;
+        g_bc_decode = !en.textureCompressionBC;
+        if (g_bc_decode) LOGI(kTag, "no BC texture support: BC1-BC7 textures are decoded on the CPU");
         VkPhysicalDeviceVulkan13Features en13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
         en13.dynamicRendering = have13.dynamicRendering;
         VkPhysicalDeviceFeatures2 en2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
@@ -1319,7 +1338,19 @@ private:
             begin_rendering_ = reinterpret_cast<PFN_vkCmdBeginRendering>(vkGetDeviceProcAddr(device_, "vkCmdBeginRendering"));
             end_rendering_ = reinterpret_cast<PFN_vkCmdEndRendering>(vkGetDeviceProcAddr(device_, "vkCmdEndRendering"));
         }
-        if (!begin_rendering_ || !end_rendering_) LOGW(kTag, "no dynamic rendering: draws will be skipped");
+        if (!begin_rendering_ || !end_rendering_) {
+            begin_rendering_ = nullptr;
+            end_rendering_ = nullptr;
+            create_render_pass_ = reinterpret_cast<PFN_vkCreateRenderPass>(vkGetDeviceProcAddr(device_, "vkCreateRenderPass"));
+            create_framebuffer_ = reinterpret_cast<PFN_vkCreateFramebuffer>(vkGetDeviceProcAddr(device_, "vkCreateFramebuffer"));
+            destroy_framebuffer_ = reinterpret_cast<PFN_vkDestroyFramebuffer>(vkGetDeviceProcAddr(device_, "vkDestroyFramebuffer"));
+            cmd_begin_render_pass_ = reinterpret_cast<PFN_vkCmdBeginRenderPass>(vkGetDeviceProcAddr(device_, "vkCmdBeginRenderPass"));
+            cmd_end_render_pass_ = reinterpret_cast<PFN_vkCmdEndRenderPass>(vkGetDeviceProcAddr(device_, "vkCmdEndRenderPass"));
+            legacy_rp_ = create_render_pass_ && create_framebuffer_ && destroy_framebuffer_ && cmd_begin_render_pass_ &&
+                         cmd_end_render_pass_;
+            if (legacy_rp_) LOGI(kTag, "no dynamic rendering: using classic render passes");
+            else LOGW(kTag, "no dynamic rendering and no render passes: draws will be skipped");
+        }
 
         vkGetDeviceQueue(device_, family_, 0, &queue_);
         VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -1792,6 +1823,8 @@ private:
         img.addr = t.addr;
         img.tex = t.tex;
         img.vk_format = vf;
+        img.decoded = g_bc_decode && bcdec::IsBc(t.tex.format);
+        img.dec_bpp = img.decoded ? uint32_t(bcdec::DecodedBytesPerTexel(t.tex.format)) : 0;
         img.width = t.tex.width;
         img.height = t.tex.height;
         img.levels = std::max(1, std::min(t.tex.levels, int(layout.levels.size())));
@@ -1826,9 +1859,11 @@ private:
         VkImageFormatListCreateInfo fl{VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
         if (pair[1] != VK_FORMAT_UNDEFINED) {
             ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-            fl.viewFormatCount = 2;
-            fl.pViewFormats = pair;
-            ci.pNext = &fl;
+            if (props_.apiVersion >= VK_API_VERSION_1_2) {  // the format list is core from 1.2 only
+                fl.viewFormatCount = 2;
+                fl.pViewFormats = pair;
+                ci.pNext = &fl;
+            }
             img.twin = pair[1];
         }
         if (vkCreateImage(device_, &ci, nullptr, &img.image) != VK_SUCCESS) {
@@ -1879,6 +1914,7 @@ private:
         VkImage image;
         VkDeviceMemory memory;
         std::vector<VkImageView> views;
+        std::vector<VkFramebuffer> fbs;
     };
     std::deque<Retired> retired_;
     uint64_t submit_seq_ = 0;     // submissions queued (render thread)
@@ -1902,6 +1938,7 @@ private:
         while (!retired_.empty() && retired_.front().seq <= completed_seq_) {
             Retired& r = retired_.front();
             for (VkImageView v : r.views) vkDestroyImageView(device_, v, nullptr);
+            for (VkFramebuffer fb : r.fbs) destroy_framebuffer_(device_, fb, nullptr);
             if (r.image) vkDestroyImage(device_, r.image, nullptr);
             if (r.memory) vkFreeMemory(device_, r.memory, nullptr);
             retired_.pop_front();
@@ -1932,6 +1969,7 @@ private:
         return h;
     }
 
+    std::vector<uint8_t> bc_scratch_;
     // Fills a sampled texture from game memory: deswizzle each level/layer into the stream, then copy.
     void Upload(Image& img, const TexRef& t) {
         img.uploaded = true;
@@ -1952,7 +1990,8 @@ private:
         for (int layer = 0; layer < img.layers; layer++)
             for (int lv = 0; lv < img.levels; lv++) {
                 const LevelLayout& l = layout.levels[size_t(lv)];
-                needed += size_t(l.row_bytes) * l.rows * l.depth + 16;
+                needed += (img.decoded ? size_t(l.width) * size_t(l.height) * size_t(std::max(1, l.depth)) * img.dec_bpp
+                                       : size_t(l.row_bytes) * l.rows * l.depth) + 16;
             }
         if (needed > kStreamSize - kMaxUniformRange) {
             LogOnce("upload-size", "texture too large to upload in one go (%zu bytes)", needed);
@@ -1967,16 +2006,31 @@ private:
             for (int lv = 0; lv < img.levels; lv++) {
                 const LevelLayout& l = layout.levels[size_t(lv)];
                 const size_t n = size_t(l.row_bytes) * l.rows * l.depth;
-                VkDeviceSize off = StreamAlloc(n, 16);
                 const uint8_t* src = base + size_t(layer) * layout.layer_stride + l.offset;
-                if (layout.linear)
-                    memcpy(stream_ptr_ + off, src, n);
-                else
-                    DeswizzleLevel(stream_ptr_ + off, src, l);
                 VkBufferImageCopy r{};
-                r.bufferOffset = off;
-                r.bufferRowLength = uint32_t(l.row_bytes / fi.bytes_per_block * fi.block_w);
-                r.bufferImageHeight = uint32_t(l.rows * fi.block_h);
+                if (img.decoded) {
+                    bc_scratch_.resize(n);
+                    if (layout.linear) memcpy(bc_scratch_.data(), src, n);
+                    else DeswizzleLevel(bc_scratch_.data(), src, l);
+                    const size_t pitch = size_t(l.width) * img.dec_bpp, slice = pitch * size_t(l.height);
+                    const int dz = std::max(1, l.depth);
+                    VkDeviceSize doff = StreamAlloc(slice * size_t(dz), 16);
+                    for (int z = 0; z < dz; z++)
+                        bcdec::DecodeImage(t.tex.format, bc_scratch_.data() + size_t(z) * l.row_bytes * l.rows, size_t(l.row_bytes),
+                                           l.width, l.height, stream_ptr_ + doff + size_t(z) * slice, pitch);
+                    r.bufferOffset = doff;
+                    r.bufferRowLength = uint32_t(l.width);
+                    r.bufferImageHeight = uint32_t(l.height);
+                } else {
+                    VkDeviceSize off = StreamAlloc(n, 16);
+                    if (layout.linear)
+                        memcpy(stream_ptr_ + off, src, n);
+                    else
+                        DeswizzleLevel(stream_ptr_ + off, src, l);
+                    r.bufferOffset = off;
+                    r.bufferRowLength = uint32_t(l.row_bytes / fi.bytes_per_block * fi.block_w);
+                    r.bufferImageHeight = uint32_t(l.rows * fi.block_h);
+                }
                 r.imageSubresource = {img.aspect & ~VK_IMAGE_ASPECT_STENCIL_BIT ? img.aspect & ~VK_IMAGE_ASPECT_STENCIL_BIT
                                                                                  : img.aspect,
                                       uint32_t(lv), uint32_t(layer), 1};
@@ -2947,6 +3001,32 @@ private:
             LOGI(kTag, "watching the source @%llx (%zu bytes) of a %dx%d table copy", (unsigned long long)c.src_addr,
                  src_size, w, h);
         }
+        if (img->decoded) {  // BC data copied into a texture we keep decoded: decode the region
+            if ((r.x & 3) || (r.y & 3)) { LogOnce("b2t-bc", "buffer-to-texture copy into a decoded BC texture at an unaligned offset: skipped"); return; }
+            Begin();
+            EndRendering();
+            const size_t out_pitch = size_t(w) * img->dec_bpp, out_slice = out_pitch * size_t(h);
+            if (StreamRemaining() < out_slice * size_t(d) + 1024) Flush();
+            VkDeviceSize doff = StreamAlloc(out_slice * size_t(d), 16);
+            const uint8_t* bsrc = reinterpret_cast<const uint8_t*>(c.src_addr);
+            for (int z = 0; z < d; z++)
+                bcdec::DecodeImage(img->nvn_format, bsrc + size_t(z) * image_stride, stride, w, h,
+                                   stream_ptr_ + doff + size_t(z) * out_slice, out_pitch);
+            VkBufferImageCopy dr{};
+            dr.bufferOffset = doff;
+            dr.bufferRowLength = uint32_t(w);
+            dr.bufferImageHeight = uint32_t(h);
+            dr.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            dr.imageOffset = {r.x, r.y, img->type == VK_IMAGE_TYPE_3D ? r.z : 0};
+            dr.imageExtent = {uint32_t(w), uint32_t(h), uint32_t(img->type == VK_IMAGE_TYPE_3D ? d : 1)};
+            if (img->type != VK_IMAGE_TYPE_3D) dr.imageSubresource.baseArrayLayer = uint32_t(std::max(0, r.z));
+            Transition(*img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            Rec([dr, buf = stream_, image = img->image](VkCommandBuffer cb) {
+                vkCmdCopyBufferToImage(cb, buf, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &dr);
+            });
+            img->written = true;
+            return;
+        }
         Begin();
         EndRendering();
         if (StreamRemaining() < row * rows * size_t(d) + 1024) Flush();
@@ -2995,7 +3075,8 @@ private:
     // `line`: the caller (diagnostics: which code path breaks render passes, counted per 10 s).
     void EndRendering(int line = __builtin_LINE()) {
         if (rendering_) {
-            Rec([this](VkCommandBuffer cb) { end_rendering_(cb); });
+            if (legacy_rp_) Rec([this](VkCommandBuffer cb) { cmd_end_render_pass_(cb); });
+            else Rec([this](VkCommandBuffer cb) { end_rendering_(cb); });
             rendering_ = false;
             pass_breaks_[line]++;
         }
@@ -3014,7 +3095,98 @@ private:
         uint32_t count = 0;
         bool has_depth = false, has_stencil = false;
         VkRect2D area;
+        VkRenderPass rp = VK_NULL_HANDLE;  // classic render pass path
+        VkFramebuffer fb = VK_NULL_HANDLE;
+        VkClearValue clears[9];
+        uint32_t nclear = 0;
     };
+
+    // ---- classic render passes (GPUs without dynamic rendering: Vulkan 1.0-1.2 drivers such as Adreno 6xx stock) ----
+    struct RpDesc {
+        VkFormat color[8];
+        VkAttachmentLoadOp color_load[8];
+        uint32_t ncolor;
+        VkFormat depth;
+        VkAttachmentLoadOp depth_load;
+        uint32_t has_depth, has_stencil;
+    };
+    std::mutex rp_mutex_;
+    std::unordered_map<std::string, VkRenderPass> rp_cache_;
+    VkRenderPass GetRenderPass(const RpDesc& d) {
+        const std::string key(reinterpret_cast<const char*>(&d), sizeof(d));
+        std::lock_guard<std::mutex> lk(rp_mutex_);
+        auto it = rp_cache_.find(key);
+        if (it != rp_cache_.end()) return it->second;
+        VkAttachmentDescription at[9];
+        VkAttachmentReference cref[8], dref{};
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < d.ncolor; i++) {
+            cref[i] = {VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_UNDEFINED};
+            if (d.color[i] == VK_FORMAT_UNDEFINED) continue;
+            VkAttachmentDescription a{};
+            a.format = d.color[i];
+            a.samples = VK_SAMPLE_COUNT_1_BIT;
+            a.loadOp = d.color_load[i];
+            a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            a.initialLayout = a.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            cref[i] = {n, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+            at[n++] = a;
+        }
+        const bool has_ds = d.has_depth || d.has_stencil;
+        if (has_ds) {
+            VkAttachmentDescription a{};
+            a.format = d.depth;
+            a.samples = VK_SAMPLE_COUNT_1_BIT;
+            a.loadOp = d.has_depth ? d.depth_load : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            a.storeOp = d.has_depth ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            a.stencilLoadOp = d.has_stencil ? d.depth_load : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            a.stencilStoreOp = d.has_stencil ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            a.initialLayout = a.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            dref = {n, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+            at[n++] = a;
+        }
+        VkSubpassDescription sp{};
+        sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        sp.colorAttachmentCount = d.ncolor;
+        sp.pColorAttachments = cref;
+        sp.pDepthStencilAttachment = has_ds ? &dref : nullptr;
+        const VkPipelineStageFlags ast = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        const VkAccessFlags aac = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        VkSubpassDependency dep[2]{};
+        dep[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+        dep[0].dstSubpass = 0;
+        dep[0].srcStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        dep[0].dstStageMask = ast;
+        dep[0].srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        dep[0].dstAccessMask = aac;
+        dep[1].srcSubpass = 0;
+        dep[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        dep[1].srcStageMask = ast;
+        dep[1].dstStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        dep[1].srcAccessMask = aac & (VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+        dep[1].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        VkRenderPassCreateInfo rci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+        rci.attachmentCount = n;
+        rci.pAttachments = at;
+        rci.subpassCount = 1;
+        rci.pSubpasses = &sp;
+        rci.dependencyCount = 2;
+        rci.pDependencies = dep;
+        VkRenderPass rp = VK_NULL_HANDLE;
+        if (create_render_pass_(device_, &rci, nullptr, &rp) != VK_SUCCESS) rp = VK_NULL_HANDLE;
+        rp_cache_[key] = rp;
+        return rp;
+    }
+    bool legacy_rp_ = false;
+    PFN_vkCreateRenderPass create_render_pass_ = nullptr;
+    PFN_vkCreateFramebuffer create_framebuffer_ = nullptr;
+    PFN_vkDestroyFramebuffer destroy_framebuffer_ = nullptr;
+    PFN_vkCmdBeginRenderPass cmd_begin_render_pass_ = nullptr;
+    PFN_vkCmdEndRenderPass cmd_end_render_pass_ = nullptr;
     bool EnsureRendering(const std::vector<Image*>& colors, Image* depth, VkExtent2D* extent) {
         std::vector<uint64_t>& key = scratch_rendering_key_;
         key.clear();
@@ -3129,7 +3301,67 @@ private:
         bp.depth = da;
         bp.has_depth = depth && HasDepth(depth->nvn_format);
         bp.has_stencil = depth && HasStencil(depth->nvn_format);
+        if (legacy_rp_) {
+            RpDesc d;
+            memset(&d, 0, sizeof(d));
+            VkImageView views[9];
+            uint32_t nv = 0;
+            d.ncolor = bp.count;
+            for (uint32_t i = 0; i < bp.count; i++) {
+                Image* c = colors[i];
+                d.color[i] = VK_FORMAT_UNDEFINED;
+                d.color_load[i] = VK_ATTACHMENT_LOAD_OP_LOAD;
+                if (!c) continue;
+                VkFormat f = c->vk_format;
+                if (i < st_.rts.size() && st_.rts[i].view_format) {
+                    const VkFormat vf = ViewFormat(*c, st_.rts[i].view_format);
+                    if (vf != VK_FORMAT_UNDEFINED) f = vf;
+                }
+                d.color[i] = f;
+                d.color_load[i] = bp.colors[i].loadOp;
+                views[nv] = bp.colors[i].imageView;
+                bp.clears[nv] = bp.colors[i].clearValue;
+                nv++;
+            }
+            if (depth && (bp.has_depth || bp.has_stencil)) {
+                d.has_depth = bp.has_depth ? 1 : 0;
+                d.has_stencil = bp.has_stencil ? 1 : 0;
+                d.depth = depth->vk_format;
+                d.depth_load = bp.depth.loadOp;
+                views[nv] = bp.depth.imageView;
+                bp.clears[nv] = bp.depth.clearValue;
+                nv++;
+            }
+            bp.nclear = nv;
+            bp.rp = GetRenderPass(d);
+            if (bp.rp && nv) {
+                VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+                fci.renderPass = bp.rp;
+                fci.attachmentCount = nv;
+                fci.pAttachments = views;
+                fci.width = w;
+                fci.height = h;
+                fci.layers = 1;
+                if (create_framebuffer_(device_, &fci, nullptr, &bp.fb) != VK_SUCCESS) bp.fb = VK_NULL_HANDLE;
+            }
+            if (!bp.rp || !bp.fb) {
+                LogOnce("render-pass", "could not create a render pass / framebuffer: draws skipped");
+                return false;
+            }
+            Retired fr{submit_seq_ + 1, VK_NULL_HANDLE, VK_NULL_HANDLE, {}, {bp.fb}};
+            retired_.push_back(std::move(fr));
+        }
         Rec([this, bp](VkCommandBuffer cb) {
+            if (legacy_rp_) {
+                VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+                bi.renderPass = bp.rp;
+                bi.framebuffer = bp.fb;
+                bi.renderArea = bp.area;
+                bi.clearValueCount = bp.nclear;
+                bi.pClearValues = bp.clears;
+                cmd_begin_render_pass_(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
+                return;
+            }
             VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
             ri.renderArea = bp.area;
             ri.layerCount = 1;
@@ -3405,7 +3637,7 @@ private:
         PhaseEnd phase_end{this};
         no_attachment_extent_ = {0, 0};
         if (p.count <= 0 || p.instances <= 0) return;
-        if (!begin_rendering_) return Skip("no dynamic rendering");
+        if (!begin_rendering_ && !legacy_rp_) return Skip("no dynamic rendering");
         if (!st_.program[0]) return Skip("no vertex program bound");
         const DeviceModes modes = GetDeviceModes();
 
@@ -4328,6 +4560,7 @@ private:
         std::vector<VkPipelineColorBlendAttachmentState> blend;
         std::vector<VkFormat> color_formats;
         VkFormat depth_format = VK_FORMAT_UNDEFINED, stencil_format = VK_FORMAT_UNDEFINED;
+        VkRenderPass render_pass = VK_NULL_HANDLE;  // classic render pass (no dynamic rendering)
         VkPipelineLayout layout = VK_NULL_HANDLE;
         // Result.
         std::atomic<bool> done{false};
@@ -4372,7 +4605,12 @@ private:
         rinfo.depthAttachmentFormat = j.depth_format;
         rinfo.stencilAttachmentFormat = j.stencil_format;
         VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        ci.pNext = &rinfo;
+        if (j.render_pass) {
+            ci.renderPass = j.render_pass;
+            ci.subpass = 0;
+        } else {
+            ci.pNext = &rinfo;
+        }
         ci.stageCount = j.fs != VK_NULL_HANDLE ? 2 : 1;
         ci.pStages = stages;
         ci.pVertexInputState = &vi;
@@ -4537,6 +4775,20 @@ private:
         j.color_formats = color_formats;
         j.depth_format = has_depth ? depth_format : VK_FORMAT_UNDEFINED;
         j.stencil_format = has_stencil ? depth_format : VK_FORMAT_UNDEFINED;
+        if (legacy_rp_) {
+            RpDesc rd;
+            memset(&rd, 0, sizeof(rd));
+            rd.ncolor = uint32_t(std::min<size_t>(color_formats.size(), 8));
+            for (uint32_t i = 0; i < rd.ncolor; i++) {
+                rd.color[i] = color_formats[i];
+                rd.color_load[i] = VK_ATTACHMENT_LOAD_OP_LOAD;
+            }
+            rd.has_depth = has_depth ? 1 : 0;
+            rd.has_stencil = has_stencil ? 1 : 0;
+            rd.depth = depth_format;
+            rd.depth_load = VK_ATTACHMENT_LOAD_OP_LOAD;
+            j.render_pass = GetRenderPass(rd);
+        }
         j.layout = layout;
         new_pipelines_++;
 

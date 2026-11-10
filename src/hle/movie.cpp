@@ -742,7 +742,10 @@ int DecGetOutputBuffer(void* self, int index, void* buffer) {
             ct = d->crop_top;
         }
         const size_t pitch = size_t(w) * 4;
-        const size_t need_src = size_t(o.offset) + size_t(stride) * size_t(slice) * 3 / 2;
+        // Last byte actually read: Y plane + the chroma rows up to the crop bottom (decoders often omit the padding after them).
+        const size_t chroma_rows = size_t((ct + h + 1) / 2);
+        const size_t need_src = size_t(o.offset) + size_t(stride) * size_t(slice) +
+                                size_t(stride) * (chroma_rows > 0 ? chroma_rows - 1 : 0) + size_t(((cl + w + 1) & ~1));
         if (size_t(cap) < need_src) {
             if (!d->logged_convert) {
                 d->logged_convert = true;
