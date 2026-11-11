@@ -87,7 +87,17 @@ bool ParseNso(const std::vector<uint8_t>& f, const std::string& name, NsoImage* 
         *err = name + ": " + m;
         return false;
     };
-    if (f.size() < 0x100 || memcmp(f.data(), "NSO0", 4) != 0) return fail("not an NSO0 file");
+    if (f.size() < 0x100 || memcmp(f.data(), "NSO0", 4) != 0) {
+        // Most common cause: the wrong file was copied (an NCA/NSP/XCI, a .rar, an HTML page from a failed download, a
+        // truncated copy). Say what the file is, so the log tells the user what to fix.
+        char b[200];
+        char mg[5] = {0, 0, 0, 0, 0};
+        for (size_t i = 0; i < 4 && i < f.size(); i++) mg[i] = (f[i] >= 32 && f[i] < 127) ? char(f[i]) : '.';
+        snprintf(b, sizeof(b), "not an NSO0 file (%zu bytes, starts with \"%s\"): copy the 1.0.3 exefs/main, extracted from the game update",
+                 f.size(), mg);
+        *err = name + ": " + b;
+        return false;
+    }
     const uint8_t* h = f.data();
     uint32_t flags = Rd<uint32_t>(h + 0xC);
     out->name = name;

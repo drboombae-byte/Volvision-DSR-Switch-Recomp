@@ -1,6 +1,9 @@
 // nn::vi — the game opens the default display, creates one layer and passes the layer's native window
 // to NVN (nvnWindowBuilderSetNativeWindow). We hand out the host window object owned by the platform
 // layer (an ANativeWindow* on Android, set via dsr::video::SetNativeWindow).
+#include <thread>
+#include <chrono>
+#include <atomic>
 #include <atomic>
 
 #include "common/log.h"
@@ -11,7 +14,18 @@ namespace dsr::video {
 namespace {
 std::atomic<void*> g_window{nullptr};
 }
+namespace {
+std::atomic<bool> g_surface_in_use{false};
+}
 void SetNativeWindow(void* w) { g_window.store(w); }
+void SetSurfaceInUse(bool in_use) { g_surface_in_use.store(in_use, std::memory_order_release); }
+bool WaitSurfaceReleased(int timeout_ms) {
+    for (int i = 0; i < timeout_ms; i++) {
+        if (!g_surface_in_use.load(std::memory_order_acquire)) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return !g_surface_in_use.load(std::memory_order_acquire);
+}
 void* GetNativeWindow() { return g_window.load(); }
 }  // namespace dsr::video
 

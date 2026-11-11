@@ -52,7 +52,7 @@ import java.util.zip.ZipInputStream;
  * PLAY is pressed (GameActivity, in its own process).
  */
 public class LauncherActivity extends Activity {
-    private static final int REQ_DRIVER = 11, REQ_FOLDER = 12;
+    private static final int REQ_DRIVER = 11, REQ_FOLDER = 12, REQ_SAVE = 13;
     private static final int BONE = 0xFFD9D0BC, DIM = 0xFF8C8574, GOLD = 0xFFC9A55C, WARN = 0xFFB0604A;
 
     private static final String URL_SITE = "https://www.volvisionmods.com";
@@ -178,9 +178,19 @@ public class LauncherActivity extends Activity {
 
     private void checkUpdates() {
         try {
-            VolvisionUpdateChannel.checkForUpdates(this);
+            VolvisionUpdateChannel.checkForUpdates(this, (available, version) -> refreshUpdateItem());
         } catch (RuntimeException ignored) {
         }
+    }
+
+    private TextView updateItem;
+
+    /** The UPDATE entry of the main menu turns gold and says NEW when a newer version exists. */
+    private void refreshUpdateItem() {
+        if (updateItem == null) return;
+        boolean a = VolvisionUpdateChannel.isUpdateAvailable();
+        updateItem.setText(a ? "UPDATE  \u2022  NEW" : "UPDATE");
+        updateItem.setTextColor(a ? GOLD : BONE);
     }
 
     private void startIntro() {
@@ -399,7 +409,10 @@ public class LauncherActivity extends Activity {
         menu.addView(menuItem("GAME FILES", this::showFiles));
         menu.addView(menuItem("SETTINGS", this::showSettings));
         menu.addView(menuItem("CREDITS", this::showCredits));
-        if (dm.heightPixels / dm.density < 440)  // 7 entries: tighten the rows on short screens
+        updateItem = menuItem("UPDATE", () -> VolvisionUpdateChannel.onUpdateButton(this, (available, version) -> refreshUpdateItem()));
+        menu.addView(updateItem);
+        refreshUpdateItem();
+        if (dm.heightPixels / dm.density < 440)  // 8 entries: tighten the rows on short screens
             for (int i = 0; i < menu.getChildCount(); i++) {
                 View it = menu.getChildAt(i);
                 it.setPadding(it.getPaddingLeft(), dp(5), it.getPaddingRight(), dp(5));
@@ -535,6 +548,93 @@ public class LauncherActivity extends Activity {
                 return true;
             });
         return r;
+    }
+
+    private void pickSave() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        try {
+            startActivityForResult(i, REQ_SAVE);
+        } catch (Exception e) {
+            Toast.makeText(this, "No file picker available", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Copies the picked save (DRAKS0005.sl2, or a zip holding it) into the game's save folder; the old save is kept. */
+    private void importSave(final Uri uri) {
+        String disp = null;
+        try (Cursor cur = getContentResolver().query(uri, null, null, null, null)) {
+            if (cur != null && cur.moveToFirst()) {
+                int ix = cur.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (ix >= 0) disp = cur.getString(ix);
+            }
+        } catch (Exception ignored) {
+        }
+        final String name = disp == null ? "" : disp.toLowerCase();
+        Toast.makeText(this, "Importing save...", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String result;
+            try {
+                byte[] data = null;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in != null) {
+                        if (name.endsWith(".zip")) {
+                            ZipInputStream zin = new ZipInputStream(new BufferedInputStream(in));
+                            ZipEntry e;
+                            while ((e = zin.getNextEntry()) != null) {
+                                if (!e.isDirectory() && e.getName().toLowerCase().endsWith("draks0005.sl2")) {
+                                    data = readAllLimited(zin);
+                                    break;
+                                }
+                            }
+                        } else {
+                            data = readAllLimited(in);
+                        }
+                    }
+                }
+                if (data == null || data.length < 1024) {
+                    result = "That is not a Dark Souls save (DRAKS0005.sl2 not found or too small)";
+                } else {
+                    File dir = new File(Config.baseDir(this), "save/save");
+                    //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+                    File dst = new File(dir, "DRAKS0005.sl2");
+                    if (dst.exists()) {
+                        String stamp = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
+                                .format(new java.util.Date());
+                        File bak = new File(dir, "DRAKS0005.sl2.bak_" + stamp);
+                        try (InputStream bi = new FileInputStream(dst); FileOutputStream bo = new FileOutputStream(bak)) {
+                            byte[] buf = new byte[65536];
+                            int n;
+                            while ((n = bi.read(buf)) > 0) bo.write(buf, 0, n);
+                        }
+                    }
+                    File tmp = new File(dir, "DRAKS0005.sl2.tmp");
+                    try (FileOutputStream out = new FileOutputStream(tmp)) {
+                        out.write(data);
+                    }
+                    if (dst.exists() && !dst.delete()) throw new IOException("cannot replace the old save");
+                    if (!tmp.renameTo(dst)) throw new IOException("cannot write the save");
+                    result = "Save imported (" + (data.length / 1024) + " KB)";
+                }
+            } catch (IOException | RuntimeException e) {
+                result = "Could not import the save: " + e.getMessage();
+            }
+            final String msg = result;
+            runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
+        }, "import-save").start();
+    }
+
+    private static byte[] readAllLimited(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            out.write(buf, 0, n);
+            if (out.size() > 64 * 1024 * 1024) throw new IOException("file too large");
+        }
+        return out.toByteArray();
     }
 
     private void pickDriverZip() {
@@ -717,6 +817,9 @@ public class LauncherActivity extends Activity {
             cfg.save();
             showFiles();
         }), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("IMPORT SAVE FILE", "", GOLD, this::pickSave), new LinearLayout.LayoutParams(-1, -2));
+        note(c, "Import DRAKS0005.sl2 (or a .zip that contains it) from Eden, yuzu or another Switch copy. Your current save "
+                + "is kept next to it as DRAKS0005.sl2.bak_<date> in Download/DSRNative/save/save.");
         if (!Config.hasAccess(this))
             c.addView(row("ALLOW FILE ACCESS", "", WARN, this::requestAccess), new LinearLayout.LayoutParams(-1, -2));
         note(c, "Dark Souls: Remastered for Nintendo Switch, version 1.0.0, extracted from your own copy. The folder must "
@@ -752,6 +855,8 @@ public class LauncherActivity extends Activity {
             cfg.set("game_dir", p);
             cfg.save();
             if (screen == 4) showFiles();
+        } else if (req == REQ_SAVE) {
+            importSave(uri);
         } else if (req == REQ_DRIVER) {
             String disp = null;
             try (Cursor cur = getContentResolver().query(uri, null, null, null, null)) {

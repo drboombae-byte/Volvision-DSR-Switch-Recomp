@@ -1,13 +1,26 @@
 package com.dsr.volyre.vision;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 import org.json.JSONObject;
 
@@ -18,56 +31,113 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Volvision in-app update channel. Asks the Volvision update API for the newest version once per app start, in the
- * background, and offers "Update Now" (the store page opens in the browser) when it is newer than this build.
- * It never blocks the launcher: being offline, a slow server or a bad answer just means no dialog.
+ * Volvision in-app update channel. Asks the Volvision update API for the newest version once per app start (in the
+ * background) and, when it is newer than this build, shows a Dark Souls styled dialog that can only be closed with
+ * its own buttons (UPDATE NOW opens the store page, LATER closes it). The launcher also has an UPDATE button that
+ * shows the same dialog (or checks again). Being offline, a slow server or a bad answer never blocks anything.
  */
 final class VolvisionUpdateChannel {
     private VolvisionUpdateChannel() {}
 
-    private static final String APP_ID = "nVD50RFu8qQIYU3gBhAj";
+    private static final String APP_ID = "HDDGBq3Hg1hI8iFY99NN";
     private static final String STORE_URL = "https://volvisionmods.com/game/" + APP_ID;
     private static final String API_URL = "https://volvision-api.syprusseal2.workers.dev/api/update-check?appId=" + APP_ID;
     private static final int MAX_RESPONSE = 64 * 1024;
+    private static final int BONE = 0xFFD9D0BC, DIM = 0xFF8C8574, GOLD = 0xFFC9A55C;
 
-    private static boolean sChecked = false;  // once per app start
+    private static boolean sChecked = false;  // automatic check: once per app start
+    private static boolean sPopupShown = false;  // automatic popup: once per app start
+    private static volatile boolean sAvailable = false;
+    private static volatile String sVersion = "", sNotes = "", sUrl = STORE_URL;
 
-    /** Checks with this build's own versionName ("1.0.<build number>"). */
-    static void checkForUpdates(Activity activity) {
-        String v = "";
-        try {
-            v = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
-        } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
-        }
-        checkForUpdates(activity, v);
+    /** Told (on the main thread) whether a newer version exists. */
+    interface Listener {
+        void onResult(boolean available, String version);
     }
 
-    static void checkForUpdates(final Activity activity, final String currentVersion) {
+    private interface Done {
+        void run(int state);  // 0 = up to date, 1 = update available, -1 = could not check
+    }
+
+    static boolean isUpdateAvailable() {
+        return sAvailable;
+    }
+
+    private static String currentVersion(Activity activity) {
+        try {
+            return activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    /** Automatic check at start: updates the launcher's UPDATE button through `l` and shows the dialog once. */
+    static void checkForUpdates(Activity activity) {
+        checkForUpdates(activity, null);
+    }
+
+    static void checkForUpdates(final Activity activity, final Listener l) {
         synchronized (VolvisionUpdateChannel.class) {
-            if (sChecked) return;
+            if (sChecked) {
+                if (l != null) l.onResult(sAvailable, sVersion);
+                return;
+            }
             sChecked = true;
         }
+        fetch(activity, state -> {
+            if (l != null) l.onResult(sAvailable, sVersion);
+            if (state == 1 && !sPopupShown) {
+                sPopupShown = true;
+                showUpdateDialog(activity);
+            }
+        });
+    }
+
+    /** The launcher's UPDATE button: shows the update dialog, or checks again and says what it found. */
+    static void onUpdateButton(final Activity activity, final Listener l) {
+        if (sAvailable) {
+            showUpdateDialog(activity);
+            return;
+        }
+        fetch(activity, state -> {
+            if (l != null) l.onResult(sAvailable, sVersion);
+            if (state == 1) showUpdateDialog(activity);
+            else if (state == 0) showInfoDialog(activity, "UP TO DATE", "You are playing the newest version.");
+            else showInfoDialog(activity, "NO CONNECTION", "The update server could not be reached. Try again later.");
+        });
+    }
+
+    private static void fetch(final Activity activity, final Done done) {
+        final String current = currentVersion(activity);
         final Thread t = new Thread(() -> {
             HttpURLConnection conn = null;
+            int state = -1;
             try {
                 conn = (HttpURLConnection) new URL(API_URL).openConnection();
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(7000);
                 conn.setReadTimeout(7000);
-                if (conn.getResponseCode() != 200) return;
-                final String body = readLimited(conn.getInputStream());
-                JSONObject json = new JSONObject(body);
-                final String latest = json.optString("latestVersion", "");  // no version in the answer = no dialog
-                final String whatsNew = json.optString("whatsNew", "New features, performance enhancements, and bug fixes.");
-                final String url = safeStoreUrl(json.optString("storeUrl", STORE_URL));
-                if (isNewerVersion(latest, currentVersion)) {
-                    new Handler(Looper.getMainLooper()).post(() -> showUpdateDialog(activity, latest, whatsNew, url));
+                if (conn.getResponseCode() == 200) {
+                    JSONObject json = new JSONObject(readLimited(conn.getInputStream()));
+                    String latest = json.optString("latestVersion", "");  // no version in the answer = no update
+                    sNotes = json.optString("whatsNew", "New features, performance enhancements, and bug fixes.");
+                    sUrl = safeStoreUrl(json.optString("storeUrl", STORE_URL));
+                    sVersion = latest;
+                    sAvailable = isNewerVersion(latest, current);
+                    state = sAvailable ? 1 : 0;
                 }
             } catch (Exception ignored) {
-                // offline, timeout, bad JSON: stay silent
+                // offline, timeout, bad JSON
             } finally {
                 if (conn != null) conn.disconnect();
             }
+            final int st = state;
+            new Handler(Looper.getMainLooper()).post(() -> {
+                try {
+                    done.run(st);
+                } catch (RuntimeException ignored) {
+                }
+            });
         }, "volvision-update");
         t.setDaemon(true);
         t.start();
@@ -98,24 +168,146 @@ final class VolvisionUpdateChannel {
         return STORE_URL;
     }
 
-    private static void showUpdateDialog(final Activity activity, String newVersion, String whatsNew, final String url) {
+    // ---- Dark Souls styled dialogs ------------------------------------------------------------------------
+
+    private static int dp(Activity a, int v) {
+        return Math.round(v * a.getResources().getDisplayMetrics().density);
+    }
+
+    private static TextView text(Activity a, String s, float sp, int color) {
+        TextView t = new TextView(a);
+        t.setText(s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        t.setTypeface(Typeface.create("serif", Typeface.NORMAL));
+        t.setLetterSpacing(0.08f);
+        t.setIncludeFontPadding(false);
+        return t;
+    }
+
+    private static TextView button(Activity a, String s, int color, final Runnable action) {
+        final TextView b = text(a, s, 18, color);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(a, 20), dp(a, 12), dp(a, 20), dp(a, 12));
+        b.setOnTouchListener((v, ev) -> {
+            int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) v.setAlpha(0.45f);
+            else if (act == MotionEvent.ACTION_UP) {
+                v.setAlpha(1f);
+                Rect r = new Rect(0, 0, v.getWidth(), v.getHeight());
+                if (r.contains((int) ev.getX(), (int) ev.getY())) action.run();
+            } else if (act == MotionEvent.ACTION_CANCEL) v.setAlpha(1f);
+            return true;
+        });
+        return b;
+    }
+
+    private static View rule(Activity a) {
+        View v = new View(a);
+        v.setBackgroundColor(0x66C9A55C);
+        v.setLayoutParams(new LinearLayout.LayoutParams(-1, Math.max(1, dp(a, 1))));
+        return v;
+    }
+
+    /** Black panel with a thin gold edge; cannot be cancelled by back or by tapping outside. */
+    private static Dialog frame(final Activity a, String title, String subtitle, View body, View[] buttons) {
+        final Dialog d = new Dialog(a, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        d.setCancelable(false);
+        d.setCanceledOnTouchOutside(false);
+
+        LinearLayout col = new LinearLayout(a);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.setPadding(dp(a, 24), dp(a, 22), dp(a, 24), dp(a, 14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF2070605);
+        bg.setStroke(Math.max(1, dp(a, 2)), GOLD);
+        col.setBackground(bg);
+
+        TextView t = text(a, title, 24, BONE);
+        t.setGravity(Gravity.CENTER);
+        col.addView(t, new LinearLayout.LayoutParams(-1, -2));
+        if (subtitle != null) {
+            TextView s = text(a, subtitle, 14, GOLD);
+            s.setGravity(Gravity.CENTER);
+            s.setPadding(0, dp(a, 6), 0, 0);
+            col.addView(s, new LinearLayout.LayoutParams(-1, -2));
+        }
+        View r1 = rule(a);
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2);
+        rp.setMargins(0, dp(a, 14), 0, dp(a, 14));
+        col.addView(r1, rp);
+        col.addView(body, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams rp2 = new LinearLayout.LayoutParams(-1, -2);
+        rp2.setMargins(0, dp(a, 14), 0, dp(a, 4));
+        col.addView(rule(a), rp2);
+        for (View b : buttons) col.addView(b, new LinearLayout.LayoutParams(-1, -2));
+
+        d.setContentView(col);
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            w.setDimAmount(0.82f);
+            int width = Math.min(a.getResources().getDisplayMetrics().widthPixels - dp(a, 32), dp(a, 420));
+            w.setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT);
+            try {  // keep the launcher's immersive mode: no system bars popping up over the dialog
+                w.getDecorView().setSystemUiVisibility(a.getWindow().getDecorView().getSystemUiVisibility());
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return d;
+    }
+
+    private static Dialog sOpen;
+
+    private static void showUpdateDialog(final Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         try {
-            new AlertDialog.Builder(activity, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                    .setTitle("Update Available (v" + newVersion + ")")
-                    .setMessage(whatsNew + "\n\nTap Update Now to download the new version from Volvision.")
-                    .setCancelable(true)
-                    .setPositiveButton("Update Now", (d, w) -> {
-                        try {
-                            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                            activity.startActivity(i);
-                        } catch (ActivityNotFoundException ignored) {
-                        }
-                    })
-                    .setNegativeButton("Later", (d, w) -> d.dismiss())
-                    .show();
+            if (sOpen != null && sOpen.isShowing()) return;
+            ScrollView sv = new ScrollView(activity);
+            sv.setVerticalScrollBarEnabled(false);
+            TextView notes = text(activity, sNotes, 14, BONE);
+            notes.setLineSpacing(0, 1.2f);
+            sv.addView(notes);
+            TextView hint = text(activity, "Tap UPDATE NOW to download the new version from Volvision.", 12, DIM);
+            hint.setPadding(0, dp(activity, 10), 0, 0);
+            LinearLayout body = new LinearLayout(activity);
+            body.setOrientation(LinearLayout.VERTICAL);
+            body.addView(sv, new LinearLayout.LayoutParams(-1, Math.min(dp(activity, 200),
+                    activity.getResources().getDisplayMetrics().heightPixels / 3)));
+            body.addView(hint, new LinearLayout.LayoutParams(-1, -2));
+            final Dialog[] ref = new Dialog[1];
+            View update = button(activity, "UPDATE NOW", GOLD, () -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(sUrl));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(i);
+                } catch (ActivityNotFoundException ignored) {
+                }
+            });
+            View later = button(activity, "LATER", BONE, () -> ref[0].dismiss());
+            ref[0] = frame(activity, "UPDATE AVAILABLE", "VERSION " + sVersion, body, new View[] {update, later});
+            sOpen = ref[0];
+            ref[0].show();
         } catch (RuntimeException ignored) {  // window already gone
+        }
+    }
+
+    private static void showInfoDialog(final Activity activity, String title, String message) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        try {
+            if (sOpen != null && sOpen.isShowing()) return;
+            TextView m = text(activity, message, 14, BONE);
+            m.setGravity(Gravity.CENTER);
+            m.setLineSpacing(0, 1.2f);
+            final Dialog[] ref = new Dialog[1];
+            View ok = button(activity, "OK", GOLD, () -> ref[0].dismiss());
+            ref[0] = frame(activity, title, null, m, new View[] {ok});
+            sOpen = ref[0];
+            ref[0].show();
+        } catch (RuntimeException ignored) {
         }
     }
 

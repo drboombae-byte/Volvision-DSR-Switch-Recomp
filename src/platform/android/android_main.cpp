@@ -851,6 +851,8 @@ void OnCmd(android_app* app, int32_t cmd) {
         case APP_CMD_TERM_WINDOW:
             LOGI(kTag, "window lost");
             dsr::video::SetNativeWindow(nullptr);
+            // Android destroys the window when this handler returns: give the render thread time to drop its swapchain.
+            if (!dsr::video::WaitSurfaceReleased(1500)) LOGW(kTag, "render thread did not release the surface in time");
             break;
         default:
             break;

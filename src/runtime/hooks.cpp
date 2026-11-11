@@ -138,6 +138,28 @@ void InstallGameHooks() {
         LOGW("hooks", "unknown game build %.32s: engine hooks disabled", rt.main_nso.build_id_hex.c_str());
         return;
     }
+    // Lighting workaround (the "Lighting Workaround" 1.0.3 mod people use on Eden / yuzu: the scene is far too dark
+    // on some GPU drivers; it changes one instruction, main+0x1c4624, to `mov w24, #0`). Only applied when the
+    // instruction there writes w24 and is not a branch/compare-and-branch/store, so a different build is never hit
+    // blindly. The original word is logged either way.
+    {
+        constexpr uint64_t kLightOff = 0x1c4624;
+        constexpr uint32_t kMovW24Zero = 0x52800018;
+        const uint32_t cur = *reinterpret_cast<const uint32_t*>(rt.main.base() + kLightOff);
+        const bool writes_w24 = (cur & 0x1f) == 24;
+        const bool branch = (cur & 0x7c000000) == 0x14000000 || (cur & 0x7e000000) == 0x34000000 ||
+                            (cur & 0x7e000000) == 0x36000000 || (cur & 0xff000010) == 0x54000000;
+        const bool store = (cur & 0x3b000000) == 0x39000000 && !(cur & 0x00400000);
+        std::string err;
+        if (cur == kMovW24Zero) {
+            LOGI("hooks", "lighting workaround: already in place at main+0x%lx", (unsigned long)kLightOff);
+        } else if (writes_w24 && !branch && !store && rt.main.PatchInstruction(kLightOff, cur, kMovW24Zero, &err)) {
+            LOGI("hooks", "lighting workaround applied at main+0x%lx (was %08x)", (unsigned long)kLightOff, cur);
+        } else {
+            LOGW("hooks", "lighting workaround NOT applied: main+0x%lx holds %08x (%s)", (unsigned long)kLightOff, cur,
+                 err.empty() ? "not a write to w24" : err.c_str());
+        }
+    }
     // Frame rate (fps = 60). The same two places a well-known Switch 60 fps mod changes, done differently:
     // 1. The game's per-frame update (main+0x66c99c) steps every system by a constant 1/30 s loaded from
     //    read-only data (main+0x66c9c8 adrp x8, page; +0x66c9cc ldr s8, [x8, #0x970]). It now loads a float in

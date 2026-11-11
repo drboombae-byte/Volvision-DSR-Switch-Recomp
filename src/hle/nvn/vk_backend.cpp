@@ -1616,8 +1616,11 @@ private:
         void* w = dsr::video::GetNativeWindow();
         if (w != window_) {
             if (window_) LOGI(kTag, "window changed (%p -> %p)", window_, w);
+            Drain();  // the recorder thread may still acquire / present with the swapchain being destroyed
+            if (queue_) vkQueueWaitIdle(queue_);
             DestroySwapchain(true);
             window_ = w;
+            if (!window_) dsr::video::SetSurfaceInUse(false);
         }
         if (!window_) return false;
         if (!surface_) {
@@ -1630,6 +1633,7 @@ private:
                 return false;
             }
             SetWindowFrameRate();
+            dsr::video::SetSurfaceInUse(true);
         }
         if (swapchain_ && !swapchain_dirty_) return true;
         Drain();  // the recorder acquires and presents with the swapchain
@@ -3334,11 +3338,11 @@ private:
             }
             bp.nclear = nv;
             bp.rp = GetRenderPass(d);
-            if (bp.rp && nv) {
+            if (bp.rp) {
                 VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
                 fci.renderPass = bp.rp;
                 fci.attachmentCount = nv;
-                fci.pAttachments = views;
+                fci.pAttachments = nv ? views : nullptr;
                 fci.width = w;
                 fci.height = h;
                 fci.layers = 1;
