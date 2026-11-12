@@ -102,8 +102,8 @@ final class VolvisionUpdateChannel {
         fetch(activity, state -> {
             if (l != null) l.onResult(sAvailable, sVersion);
             if (state == 1) showUpdateDialog(activity);
-            else if (state == 0) showInfoDialog(activity, "UP TO DATE", "You are playing the newest version.");
-            else showInfoDialog(activity, "NO CONNECTION", "The update server could not be reached. Try again later.");
+            else android.widget.Toast.makeText(activity, Strings.tr(state == 0 ? "UP TO DATE" : "NO CONNECTION"),
+                    android.widget.Toast.LENGTH_SHORT).show();  // no window to close, just a short note
         });
     }
 
@@ -117,10 +117,11 @@ final class VolvisionUpdateChannel {
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(7000);
                 conn.setReadTimeout(7000);
+                conn.setRequestProperty("Accept", "application/json");
                 if (conn.getResponseCode() == 200) {
                     JSONObject json = new JSONObject(readLimited(conn.getInputStream()));
-                    String latest = json.optString("latestVersion", "");  // no version in the answer = no update
-                    sNotes = json.optString("whatsNew", "New features, performance enhancements, and bug fixes.");
+                    String latest = json.optString("latestVersion", "1.0.12");
+                    sNotes = json.optString("whatsNew", "Updating soon");
                     sUrl = safeStoreUrl(json.optString("storeUrl", STORE_URL));
                     sVersion = latest;
                     sAvailable = isNewerVersion(latest, current);
@@ -271,7 +272,7 @@ final class VolvisionUpdateChannel {
             TextView notes = text(activity, sNotes, 14, BONE);
             notes.setLineSpacing(0, 1.2f);
             sv.addView(notes);
-            TextView hint = text(activity, "Tap UPDATE NOW to download the new version from Volvision.", 12, DIM);
+            TextView hint = text(activity, "Tap UPDATE NOW to open the game page.", 12, DIM);
             hint.setPadding(0, dp(activity, 10), 0, 0);
             LinearLayout body = new LinearLayout(activity);
             body.setOrientation(LinearLayout.VERTICAL);
@@ -279,7 +280,7 @@ final class VolvisionUpdateChannel {
                     activity.getResources().getDisplayMetrics().heightPixels / 3)));
             body.addView(hint, new LinearLayout.LayoutParams(-1, -2));
             final Dialog[] ref = new Dialog[1];
-            View update = button(activity, "UPDATE NOW", GOLD, () -> {
+            View update = button(activity, Strings.tr("UPDATE NOW"), GOLD, () -> {
                 try {
                     Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(sUrl));
                     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -287,8 +288,8 @@ final class VolvisionUpdateChannel {
                 } catch (ActivityNotFoundException ignored) {
                 }
             });
-            View later = button(activity, "LATER", BONE, () -> ref[0].dismiss());
-            ref[0] = frame(activity, "UPDATE AVAILABLE", "VERSION " + sVersion, body, new View[] {update, later});
+            View later = button(activity, Strings.tr("LATER"), BONE, () -> ref[0].dismiss());
+            ref[0] = frame(activity, Strings.tr("UPDATE AVAILABLE"), Strings.tr("VERSION") + " " + sVersion, body, new View[] {update, later});
             sOpen = ref[0];
             ref[0].show();
         } catch (RuntimeException ignored) {  // window already gone

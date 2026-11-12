@@ -156,7 +156,7 @@ void InstallGameHooks() {
         } else if (writes_w24 && !branch && !store && rt.main.PatchInstruction(kLightOff, cur, kMovW24Zero, &err)) {
             LOGI("hooks", "lighting workaround applied at main+0x%lx (was %08x)", (unsigned long)kLightOff, cur);
         } else {
-            LOGW("hooks", "lighting workaround NOT applied: main+0x%lx holds %08x (%s)", (unsigned long)kLightOff, cur,
+            LOGI("hooks", "lighting workaround not applicable to this build: main+0x%lx holds %08x (%s)", (unsigned long)kLightOff, cur,
                  err.empty() ? "not a write to w24" : err.c_str());
         }
     }
@@ -168,7 +168,7 @@ void InstallGameHooks() {
     //    replaced by FrameLimiter: it paces to 60 and sets that float to the measured frame period (1/60..1/30 s),
     //    so the game keeps normal speed at 60 fps and when heavy areas run slower. It also keeps the game's
     //    frame-skip mode off (with it, slow frames ran two updates per shown frame).
-    if (rt.config.target_fps > 30) {
+    {  // always: the target can be changed live from the pause menu, and 30 fps paces the same way
         std::string err;
         float* step = reinterpret_cast<float*>(rt.main.ScratchPage());
         *step = 1.0f / 30.0f;
@@ -188,7 +188,7 @@ void InstallGameHooks() {
             rt.config.target_fps = 30;
         }
     }
-    else {
+    if (!g_limiter_hooked.load()) {
         // 30 fps: the game keeps its own time step; the limiter is still replaced (same pacing at 30) so the
         // pause menu can hold the game and the FPS counter has frames to count.
         std::string err;

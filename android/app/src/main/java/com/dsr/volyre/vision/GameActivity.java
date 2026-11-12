@@ -56,6 +56,10 @@ public class GameActivity extends NativeActivity {
     // Written by native code about 4 times a second: game frames counted so far, and a counter that goes up
     // whenever a physical controller button / stick is used.
     public static volatile long sFrames = 0;
+    // Time (System.nanoTime base is not used: native steady clock) at which sFrames was read; the FPS counter divides by it.
+    public static volatile long sFramesNs = 0;
+    // Frame rate lock (30..60): written by the pause menu, read by native code, which applies it at once.
+    public static volatile int sFps = 30;
     public static volatile long sPadActivity = 0;
     // Display mode (0 fit 16:9, 1 21:9, 2 stretch): the native presenter follows this while the game runs.
     public static volatile int sDisplayMode = 0;
@@ -141,11 +145,14 @@ public class GameActivity extends NativeActivity {
         sTouchButtons = 0;
         sPaused = false;
         sFrames = 0;
+        sFramesNs = 0;
         super.onCreate(savedInstanceState);
         requestStorageAccess();
         cfg = Config.open(this);
         fullscreen = !cfg.get("fullscreen").equals("0");
         sDisplayMode = displayModeOf(cfg);
+        sFps = Math.max(30, Math.min(60, cfg.getInt("fps", 30)));
+        Strings.setLanguage(cfg.get("ui_language"));
         Window w = getWindow();
         w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyDisplayMode();
@@ -296,7 +303,11 @@ public class GameActivity extends NativeActivity {
             @Override public void onEditControls() { startEdit(); }
             @Override public void onTouchChanged() { reloadTouch(); }
             @Override public void onResetTouchLayout() { resetSavedLayout(); }
-            @Override public void onFpsChanged() { cfg = Config.open(GameActivity.this); fps.apply(cfg); }
+            @Override public void onFpsChanged() {
+                cfg = Config.open(GameActivity.this);
+                fps.apply(cfg);
+                sFps = Math.max(30, Math.min(60, cfg.getInt("fps", 30)));  // frame rate lock: live
+            }
             @Override public void onDisplayChanged() {
                 cfg = Config.open(GameActivity.this);
                 sDisplayMode = displayModeOf(cfg);

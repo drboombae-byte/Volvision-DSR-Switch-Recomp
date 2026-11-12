@@ -2,6 +2,7 @@ package com.dsr.volyre.vision;
 
 import android.content.Context;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -41,7 +42,7 @@ final class PauseMenuView extends FrameLayout {
     PauseMenuView(Context c, Host host) {
         super(c);
         this.host = host;
-        setBackgroundColor(0xD0000000);
+        setBackgroundColor(0x99000000);  // the game stays visible around the small panel
         setClickable(true);  // swallow touches so nothing reaches the controls underneath
         content = new FrameLayout(c);
         addView(content, new FrameLayout.LayoutParams(-1, -1));
@@ -65,7 +66,7 @@ final class PauseMenuView extends FrameLayout {
 
     private TextView label(String s, float sp, int color) {
         TextView t = new TextView(getContext());
-        t.setText(s);
+        t.setText(Strings.tr(s));
         t.setTextSize(sp);
         t.setTextColor(color);
         t.setTypeface(serif);
@@ -85,9 +86,9 @@ final class PauseMenuView extends FrameLayout {
     }
 
     private TextView menuItem(String s, int color, Runnable action) {
-        TextView t = label(s, 22, color);
+        TextView t = label(s, 17, color);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(24), dp(9), dp(24), dp(9));
+        t.setPadding(dp(18), dp(7), dp(18), dp(7));
         pressable(t, action);
         return t;
     }
@@ -96,9 +97,9 @@ final class PauseMenuView extends FrameLayout {
         LinearLayout r = new LinearLayout(getContext());
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(dp(8), dp(11), dp(8), dp(11));
-        r.addView(label(name, 15, BONE), new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView v = label(value, 15, valueColor);
+        r.setPadding(dp(8), dp(8), dp(8), dp(8));
+        r.addView(label(name, 13, BONE), new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView v = label(value, 13, valueColor);
         v.setGravity(Gravity.END);
         v.setTag("value");
         r.addView(v, new LinearLayout.LayoutParams(-2, -2));
@@ -107,9 +108,9 @@ final class PauseMenuView extends FrameLayout {
     }
 
     private void note(LinearLayout col, String s) {
-        TextView t = label(s, 12, DIM);
-        t.setLineSpacing(0, 1.15f);
-        t.setPadding(dp(8), dp(6), dp(8), dp(6));
+        TextView t = label(s, 11, DIM);
+        t.setLineSpacing(0, 1.1f);
+        t.setPadding(dp(8), dp(4), dp(8), dp(4));
         col.addView(t, new LinearLayout.LayoutParams(-1, -2));
     }
 
@@ -117,23 +118,38 @@ final class PauseMenuView extends FrameLayout {
         LinearLayout col = new LinearLayout(getContext());
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setPadding(dp(20), dp(24), dp(20), dp(24));
-        TextView t = label(title, 26, BONE);
+        col.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView t = label(title, 19, BONE);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(0, 0, 0, dp(18));
+        t.setPadding(0, 0, 0, dp(8));
         col.addView(t, new LinearLayout.LayoutParams(-1, -2));
         return col;
     }
 
+    /** Small bordered panel in the middle: the game stays visible around it, and it grows with new entries (scrolls). */
     private void show(LinearLayout col, boolean withBack) {
+        if (withBack) {
+            TextView back = menuItem("BACK", BONE, this::showMain);
+            back.setGravity(Gravity.START);
+            back.setPadding(dp(8), dp(2), dp(8), dp(6));
+            col.addView(back, 0, new LinearLayout.LayoutParams(-2, -2));
+        }
         ScrollView sv = new ScrollView(getContext());
         sv.setVerticalScrollBarEnabled(false);
         sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
         sv.addView(col, new ViewGroup.LayoutParams(-1, -2));
-        FrameLayout wrap = new FrameLayout(getContext());
-        wrap.addView(sv, new FrameLayout.LayoutParams(Math.min(dp(560), getResources().getDisplayMetrics().widthPixels),
-                -1, Gravity.CENTER_HORIZONTAL));
-        if (withBack) wrap.addView(menuItem("BACK", BONE, this::showMain), new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xEE080706);
+        bg.setStroke(Math.max(1, dp(1)), 0x99C9A55C);
+        bg.setCornerRadius(dp(4));
+        sv.setBackground(bg);
+        final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        final int width = Math.min(dp(340), Math.round(dm.widthPixels * 0.62f));
+        final FrameLayout wrap = new FrameLayout(getContext());
+        final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(width, -2, Gravity.CENTER);
+        final int margin = dp(10);
+        lp.setMargins(0, margin, 0, margin);
+        wrap.addView(sv, lp);
         content.removeAllViews();
         content.addView(wrap, new FrameLayout.LayoutParams(-1, -1));
     }
@@ -153,7 +169,7 @@ final class PauseMenuView extends FrameLayout {
             int i = Arrays.asList(vals).indexOf(cfg.get(key));
             i = (i + 1) % vals.length;
             set(key, vals[i]);
-            ((TextView) holder[0].findViewWithTag("value")).setText(shown[i]);
+            ((TextView) holder[0].findViewWithTag("value")).setText(Strings.tr(shown[i]));
             if (changed != null) changed.run();
         });
         col.addView(holder[0], new LinearLayout.LayoutParams(-1, -2));
@@ -165,29 +181,21 @@ final class PauseMenuView extends FrameLayout {
         screen = 0;
         LinearLayout col = new LinearLayout(getContext());
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setGravity(Gravity.CENTER);
-        TextView title = label("PAUSED", 26, BONE);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.setPadding(dp(10), dp(12), dp(10), dp(10));
+        TextView title = label("PAUSED", 19, BONE);
         title.setGravity(Gravity.CENTER);
-        title.setPadding(0, 0, 0, dp(10));
+        title.setPadding(0, 0, 0, dp(6));
         col.addView(title);
-        col.addView(menuItem("RESUME", GOLD, host::onResume));
-        col.addView(menuItem("TOUCH CONTROLS", BONE, this::showTouch));
-        col.addView(menuItem("CAMERA", BONE, this::showCamera));
-        col.addView(menuItem("DISPLAY", BONE, this::showDisplay));
-        col.addView(menuItem("FPS COUNTER", BONE, this::showFps));
-        col.addView(menuItem("PERFORMANCE", BONE, this::showPerf));
-        col.addView(menuItem("OFFSET FINDER", BONE, this::showFinder));
-        col.addView(menuItem("QUIT TO LAUNCHER", WARN, host::onQuit));
-        ScrollView sv = new ScrollView(getContext());
-        sv.setVerticalScrollBarEnabled(false);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -1);
-        sv.addView(col, new ViewGroup.LayoutParams(-1, -2));
-        FrameLayout wrap = new FrameLayout(getContext());
-        wrap.addView(sv, lp);
-        content.removeAllViews();
-        content.addView(wrap, new FrameLayout.LayoutParams(-1, -1));
-        // centre the column vertically when it is shorter than the screen
-        col.setMinimumHeight(getResources().getDisplayMetrics().heightPixels);
+        col.addView(menuItem("RESUME", GOLD, host::onResume), new LinearLayout.LayoutParams(-1, -2));
+        col.addView(menuItem("TOUCH CONTROLS", BONE, this::showTouch), new LinearLayout.LayoutParams(-1, -2));
+        col.addView(menuItem("CAMERA", BONE, this::showCamera), new LinearLayout.LayoutParams(-1, -2));
+        col.addView(menuItem("DISPLAY", BONE, this::showDisplay), new LinearLayout.LayoutParams(-1, -2));
+        col.addView(menuItem("FPS COUNTER", BONE, this::showFps), new LinearLayout.LayoutParams(-1, -2));
+        col.addView(menuItem("PERFORMANCE", BONE, this::showPerf), new LinearLayout.LayoutParams(-1, -2));
+        col.addView(menuItem("OFFSET FINDER", BONE, this::showFinder), new LinearLayout.LayoutParams(-1, -2));
+        col.addView(menuItem("QUIT TO LAUNCHER", WARN, host::onQuit), new LinearLayout.LayoutParams(-1, -2));
+        show(col, false);
     }
 
     private void showTouch() {
@@ -249,10 +257,10 @@ final class PauseMenuView extends FrameLayout {
     private void showPerf() {
         screen = 3;
         LinearLayout c = panel("PERFORMANCE");
-        option(c, "FPS LOCK", "fps", Options.FPS, Options.FPS_SHOWN, null);
+        option(c, "FPS LOCK", "fps", Options.FPS, Options.FPS_SHOWN, host::onFpsChanged);
         option(c, "FRAME PRESENTATION", "present_mode", new String[] {"mailbox", "fifo", "fifo_relaxed", "immediate"},
                 new String[] {"MAILBOX", "FIFO", "FIFO RELAXED", "IMMEDIATE"}, null);
-        note(c, "These are read when the game starts: they apply the next time you press PLAY. Only 30, 45 and 60 FPS "
+        note(c, "FPS LOCK changes at once. FRAME PRESENTATION applies the next time you press PLAY. Only 30, 45 and 60 FPS "
                 + "are offered because the game's timing cannot run any faster in this port.");
         show(c, true);
     }

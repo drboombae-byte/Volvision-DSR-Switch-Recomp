@@ -280,22 +280,62 @@ private:
         }
     }
 
+#if defined(__ANDROID__)
+    // The device stream can be stopped / disconnected while the game is paused (or by the system: headphones, a call, the
+    // audio service restarting). Start it again, or open a new one: before, the sound stayed gone until the app restarted.
+    bool ReopenStream() {
+        AAudioStream* old = stream_;
+        stream_ = nullptr;
+        if (old) {
+            AAudioStream_requestStop(old);
+            AAudioStream_close(old);
+        }
+        Open();
+        if (!stream_) return false;
+        AAudioStream_requestStart(stream_);
+        LOGI(kTag, "audio stream reopened");
+        return true;
+    }
+    void EnsureStreamRunning() {
+        if (!stream_) {
+            ReopenStream();
+            return;
+        }
+        const aaudio_stream_state_t st = AAudioStream_getState(stream_);
+        if (st == AAUDIO_STREAM_STATE_STARTED || st == AAUDIO_STREAM_STATE_STARTING) return;
+        if (st == AAUDIO_STREAM_STATE_DISCONNECTED || st == AAUDIO_STREAM_STATE_CLOSING || st == AAUDIO_STREAM_STATE_CLOSED ||
+            st == AAUDIO_STREAM_STATE_UNINITIALIZED || st == AAUDIO_STREAM_STATE_UNKNOWN) {
+            ReopenStream();
+            return;
+        }
+        if (AAudioStream_requestStart(stream_) != AAUDIO_OK) ReopenStream();
+    }
+#endif
+
     void Play(const int16_t* pcm, size_t frames) {
         // Pause menu: stop consuming buffers, so the game's audio waits where it was (the device plays silence).
-        while (dsr::IsPaused()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        bool was_paused = false;
+        while (dsr::IsPaused()) {
+            was_paused = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
 #if defined(__ANDROID__)
+        if (was_paused) EnsureStreamRunning();
         if (stream_) {
+            int failures = 0;
             while (frames) {
                 aaudio_result_t n = AAudioStream_write(stream_, pcm, int32_t(frames), 100'000'000);
                 if (n < 0) {
                     LOGW(kTag, "AAudio write failed: %s", AAudio_convertResultToText(n));
-                    break;
+                    if (++failures > 3 || !ReopenStream()) break;
+                    continue;
                 }
                 pcm += size_t(n) * kChannels;
                 frames -= size_t(n);
             }
             return;
         }
+        if (was_paused) EnsureStreamRunning();
 #endif
         (void)pcm;
         // Null sink: consume in real time.

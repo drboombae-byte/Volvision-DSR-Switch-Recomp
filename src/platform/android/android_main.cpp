@@ -6,6 +6,7 @@
 //   save/ cache/   save data, GPU pipeline cache
 //   settings.txt
 //   logs/          dsr_<date>_<time>.txt run logs, frame captures, shader dumps (also logcat: adb logcat -s 'DSR/*')
+#include <chrono>
 #include <android/input.h>
 #include <android/log.h>
 #include <android_native_app_glue.h>
@@ -338,6 +339,8 @@ bool ParseSettingLine(const char* line, std::string* key, std::string* value) {
     return !key->empty();
 }
 
+jfieldID g_f_frames_ns = nullptr, g_f_fps = nullptr;  // optional GameActivity fields (frame time stamp, live fps lock)
+
 // settings.txt beside the game folder: "key = value" lines, '#' comments. It is written by the launcher
 // screen (LauncherActivity); every key can also be edited by hand. Missing file = defaults.
 void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
@@ -354,6 +357,11 @@ void LoadSettings(const std::string& path, dsr::RuntimeConfig* cfg) {
         if (!ParseSettingLine(line, &key, &value)) continue;
         const int v = atoi(value.c_str());
         if (key == "fps") cfg->target_fps = std::clamp(v, 30, 60);
+        else if (key == "game_language") {
+            static const char* const kOk[] = {"en-US", "en-GB", "ja", "fr", "fr-CA", "de", "it", "es", "es-419", "ko", "nl", "pt", "ru", "zh-CN", "zh-TW"};
+            for (const char* c : kOk)
+                if (value == c) cfg->language = value;
+        }
         else if (key == "resolution") cfg->docked = false;  // 1080p (docked mode) was removed: always 720p handheld mode
         else if (key == "async_pipelines") cfg->async_pipelines = v != 0;
         else if (key == "auto_capture") cfg->auto_capture = v != 0;
@@ -631,8 +639,18 @@ void TouchPollThread(android_app* app, jclass cls, jfieldID f_on, jfieldID f_but
             const int mode = env->GetStaticIntField(cls, f_display);
             if (mode >= 0 && mode <= 2) dsr::GetRuntime().config.display_mode = mode;
         }
-        if ((++tick & 63) == 0) {
-            if (f_frames) env->SetStaticLongField(cls, f_frames, jlong(dsr::FramesCounted()));
+        if ((++tick & 15) == 0) {
+            // The count goes out together with the time it was taken: the FPS counter divides by that time, so the
+            // irregular polling here can no longer show false drops (a 30 fps game reading 16 for a moment).
+            if (f_frames) {
+                const auto now = std::chrono::steady_clock::now().time_since_epoch();
+                env->SetStaticLongField(cls, f_frames, jlong(dsr::FramesCounted()));
+                if (g_f_frames_ns) env->SetStaticLongField(cls, g_f_frames_ns, jlong(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()));
+            }
+            if (g_f_fps) {  // frame rate lock changed in the pause menu: takes effect at once
+                const int fps = env->GetStaticIntField(cls, g_f_fps);
+                if (fps >= 30 && fps <= 60 && fps != dsr::GetRuntime().config.target_fps) dsr::GetRuntime().config.target_fps = fps;
+            }
         }
         if (f_pad) {
             const uint64_t pad = g_pad_activity.load(std::memory_order_relaxed);
@@ -692,6 +710,10 @@ void StartTouchPolling(android_app* app) {
         if (env->ExceptionCheck()) { env->ExceptionClear(); paused = nullptr; }
         frames = env->GetStaticFieldID(cls, "sFrames", "J");
         if (env->ExceptionCheck()) { env->ExceptionClear(); frames = nullptr; }
+        g_f_frames_ns = env->GetStaticFieldID(cls, "sFramesNs", "J");
+        if (env->ExceptionCheck()) { env->ExceptionClear(); g_f_frames_ns = nullptr; }
+        g_f_fps = env->GetStaticFieldID(cls, "sFps", "I");
+        if (env->ExceptionCheck()) { env->ExceptionClear(); g_f_fps = nullptr; }
         pad = env->GetStaticFieldID(cls, "sPadActivity", "J");
         if (env->ExceptionCheck()) { env->ExceptionClear(); pad = nullptr; }
         display = env->GetStaticFieldID(cls, "sDisplayMode", "I");

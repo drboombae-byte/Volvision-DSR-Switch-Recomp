@@ -2692,6 +2692,8 @@ private:
     std::pair<int, int> pass_color_sub_[8] = {};
     size_t pass_color_count_ = 0;
     Image* pass_depth_ = nullptr;
+    int pass_depth_dir_ = 0;  // depth test direction used in the open pass: 1 = less, 2 = greater
+    uint64_t pass_depth_split_ = 0;
     VkExtent2D pass_extent_{};
     bool InOpenPass(const Image* img) const {
         if (!rendering_) return false;
@@ -4130,6 +4132,22 @@ private:
 
         Phase(5);
         // ---- queue the draw: the recorder thread builds its descriptor sets and records it --------------------
+        // Qualcomm: the driver's low-resolution depth buffer (8x8 blocks) is wrong when one render pass mixes depth
+        // tests of both directions (less / greater): bin-sized white blocks in fog and smoke. A new pass is cheap.
+        if (depth && st_.depth.depth_test && props_.vendorID == 0x5143) {
+            const VkCompareOp op = CompareOp(st_.depth.depth_func);
+            const int dir = (op == VK_COMPARE_OP_LESS || op == VK_COMPARE_OP_LESS_OR_EQUAL)         ? 1
+                            : (op == VK_COMPARE_OP_GREATER || op == VK_COMPARE_OP_GREATER_OR_EQUAL) ? 2
+                                                                                                    : 0;
+            if (!rendering_) pass_depth_dir_ = 0;
+            if (dir) {
+                if (rendering_ && pass_depth_ == depth && pass_depth_dir_ && pass_depth_dir_ != dir) {
+                    EndRendering();
+                    pass_depth_split_++;
+                }
+                pass_depth_dir_ = dir;
+            }
+        }
         if (!EnsureRendering(colors, depth, &extent)) return Skip("no render target");
         DrawPacket d;
         d.pipeline = pipeline;
@@ -4697,6 +4715,11 @@ private:
         if (fast != pipelines_fast_.end()) return fast->second;
         auto running = compiling_.find(fk.h);
         if (running != compiling_.end()) {
+            {  // still compiling from an earlier frame: wait a little so the object is not missing for frames
+                const auto dl = std::chrono::steady_clock::now() + std::chrono::milliseconds(25);
+                while (!running->second.second->done.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < dl)
+                    std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
             VkPipeline p = FinishCompile(fk.h, running->second);
             pipeline_pending_ = !p;
             if (!p) pipeline_waits_++;
@@ -4808,7 +4831,9 @@ private:
             compile_cv_.notify_one();
             auto& entry = compiling_[fk.h];
             entry = {std::move(key), job};
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(2500);
+            // Waiting longer than a few ms costs one hitch the first time an object is seen; skipping the draw instead
+            // made the player, armour and textures flash in and out while loading (reported on several GPUs).
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(25);
             while (!job->done.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
                 std::this_thread::sleep_for(std::chrono::microseconds(100));
             pipeline = FinishCompile(fk.h, entry);

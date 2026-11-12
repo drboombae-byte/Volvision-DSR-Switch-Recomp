@@ -19,7 +19,7 @@ final class Config {
     // key, default value, explanation written into the file
     private static final String[][] KNOWN = {
         {"resolution", "720", "resolution: always 720 (handheld mode); 1080p was removed"},
-        {"fps", "60", "fps: frame rate cap, 30 to 60"},
+        {"fps", "30", "fps: frame rate lock, 30 to 60 (changes at once from the in-game menu)"},
         {"gamma", "1.00", "gamma: extra display gamma (1.0 = as the game draws it; 1.2 - 1.6 lifts dark areas)"},
         {"exposure", "1.37", "exposure: scene exposure before tone mapping (1.0 = as the game draws it)"},
         {"present_mode", "mailbox", "present_mode: mailbox, fifo, fifo_relaxed or immediate (falls back to fifo)"},
@@ -38,7 +38,7 @@ final class Config {
         {"touch_layout", "", "touch_layout: custom on-screen layout written by the in-game editor (empty = default); delete the value to reset"},
         {"fullscreen", "1", "fullscreen: 1 = immersive full screen, drawn under the camera cut-out; 0 = keep the system bars and the cut-out free"},
         {"quality", "custom", "quality: last graphics preset chosen in the launcher (verylow, low, medium, high, ultra, custom)"},
-        {"display_mode", "fit", "display_mode: fit = original 16:9 (never stretched), ultrawide = picture stretched into a 21:9 box, stretch = fill the screen"},
+        {"display_mode", "stretch", "display_mode: fit = original 16:9 (never stretched), ultrawide = picture stretched into a 21:9 box, stretch = fill the screen"},
         {"present_filter", "linear", "present_filter: linear or nearest, used when the picture is scaled to the screen"},
         {"aniso", "0", "aniso: anisotropic filtering, 0 = as the game asks, 1 = off, 2 / 4 / 8 / 16 = forced"},
         {"tex_bias", "0.00", "tex_bias: texture detail, added to the mip LOD bias (1.50 very low ... 0.00 high, -0.25 ultra)"},
@@ -49,7 +49,7 @@ final class Config {
         {"cam_invert_x", "0", "cam_invert_x: 1 = invert the horizontal touch camera"},
         {"cam_invert_y", "0", "cam_invert_y: 1 = invert the vertical touch camera"},
         {"music", "1", "music: 1 = play the launcher background music (never during the game)"},
-        {"fps_counter", "0", "fps_counter: 1 = show the frame rate counter during play"},
+        {"fps_counter", "1", "fps_counter: 1 = show the frame rate counter during play"},
         {"fps_pos", "tr", "fps_pos: tl, tc, tr, bl, bc, br (corner or edge of the screen)"},
         {"fps_size", "16", "fps_size: counter text size in sp"},
         {"fps_color", "bone", "fps_color: bone, white, gold, green, red, cyan"},
@@ -57,6 +57,9 @@ final class Config {
         {"fps_style", "bold", "fps_style: normal, bold, mono, shadow"},
         {"fps_bg", "0", "fps_bg: 1 = dark box behind the counter"},
         {"fps_interval", "500", "fps_interval: counter refresh in milliseconds"},
+        {"ui_language", "auto", "ui_language: launcher / menu language: auto, en, es, fr, de, it, pt, ru, ja, ko, zh"},
+        {"game_language", "en-US", "game_language: language the game asks for: en-US, ja, fr, de, it, es, es-419, ko, pt, ru, zh-CN, zh-TW (applies on the next PLAY)"},
+        {"defaults_v", "0", "defaults_v: settings version (internal)"},
         {"auto_capture", "0", "auto_capture: 1 = save frame captures during play (diagnostics)"},
         {"profile", "0", "profile: 1 = log where the CPU time goes (diagnostics)"},
     };
@@ -68,6 +71,14 @@ final class Config {
         this.file = file;
         for (String[] k : KNOWN) values.put(k[0], k[1]);
         load();
+        if (getInt("defaults_v", 0) < 9) {  // new defaults, applied once: full screen, stretched picture, 30 fps lock, counter on
+            values.put("display_mode", "stretch");
+            values.put("fps", "30");
+            values.put("fps_counter", "1");
+            values.put("fullscreen", "1");
+            values.put("defaults_v", "9");
+            save();
+        }
     }
 
     static boolean hasAccess(Context c) {

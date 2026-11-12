@@ -80,6 +80,7 @@ public class LauncherActivity extends Activity {
         prefs = getSharedPreferences("launcher", MODE_PRIVATE);
         serif = Typeface.create("serif", Typeface.NORMAL);
         cfg = Config.open(this);
+        Strings.setLanguage(cfg.get("ui_language"));
 
         root = new FrameLayout(this);
         root.setBackgroundColor(0xFF000000);
@@ -170,7 +171,7 @@ public class LauncherActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (intro != null) intro.finish();
-        else if (screen != 0) showMain();
+        else if (screen != 0) goBack();
         else super.onBackPressed();
     }
 
@@ -189,8 +190,11 @@ public class LauncherActivity extends Activity {
     private void refreshUpdateItem() {
         if (updateItem == null) return;
         boolean a = VolvisionUpdateChannel.isUpdateAvailable();
-        updateItem.setText(a ? "UPDATE  \u2022  NEW" : "UPDATE");
-        updateItem.setTextColor(a ? GOLD : BONE);
+        // Update available: a gold entry that opens the update window. Otherwise only a small "check" line that never
+        // opens a window (it answers with a short note).
+        updateItem.setText(Strings.tr(a ? "UPDATE AVAILABLE" : "CHECK FOR UPDATES"));
+        updateItem.setTextColor(a ? GOLD : DIM);
+        updateItem.setTextSize(a ? 22 : 13);
     }
 
     private void startIntro() {
@@ -260,7 +264,7 @@ public class LauncherActivity extends Activity {
 
     private TextView label(String s, float sp, int color) {
         TextView t = new TextView(this);
-        t.setText(s);
+        t.setText(Strings.tr(s));
         t.setTextSize(sp);
         t.setTextColor(color);
         t.setTypeface(serif);
@@ -315,7 +319,7 @@ public class LauncherActivity extends Activity {
         FrameLayout wrap = new FrameLayout(this);
         wrap.addView(sv, new FrameLayout.LayoutParams(Math.min(dp(560), getResources().getDisplayMetrics().widthPixels),
                 -1, Gravity.CENTER_HORIZONTAL));
-        TextView back = menuItem("BACK", this::showMain);  // stays in the corner while the list scrolls
+        TextView back = menuItem("BACK", this::goBack);  // stays in the corner while the list scrolls
         wrap.addView(back, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
         setScreen(wrap, true);
     }
@@ -351,7 +355,7 @@ public class LauncherActivity extends Activity {
             i = (i + 1) % vals.length;
             cfg.set(key, vals[i]);
             cfg.save();
-            ((TextView) holder[0].findViewWithTag("value")).setText(shown[i]);
+            ((TextView) holder[0].findViewWithTag("value")).setText(Strings.tr(shown[i]));
         });
         col.addView(holder[0], new LinearLayout.LayoutParams(-1, -2));
     }
@@ -403,16 +407,13 @@ public class LauncherActivity extends Activity {
         menu.setOrientation(LinearLayout.VERTICAL);
         menu.setGravity(Gravity.CENTER);
         menu.addView(menuItem("PLAY", this::play));
-        menu.addView(menuItem("GRAPHICS", this::showGraphics));
-        menu.addView(menuItem("CONTROLS", this::showControls));
-        menu.addView(menuItem("DRIVER", this::showDriver));
-        menu.addView(menuItem("GAME FILES", this::showFiles));
         menu.addView(menuItem("SETTINGS", this::showSettings));
+        menu.addView(menuItem("GAME FILES", this::showFiles));
         menu.addView(menuItem("CREDITS", this::showCredits));
-        updateItem = menuItem("UPDATE", () -> VolvisionUpdateChannel.onUpdateButton(this, (available, version) -> refreshUpdateItem()));
+        updateItem = menuItem("CHECK FOR UPDATES", () -> VolvisionUpdateChannel.onUpdateButton(this, (available, version) -> refreshUpdateItem()));
         menu.addView(updateItem);
         refreshUpdateItem();
-        if (dm.heightPixels / dm.density < 440)  // 8 entries: tighten the rows on short screens
+        if (dm.heightPixels / dm.density < 440)  // tighten the rows on short screens
             for (int i = 0; i < menu.getChildCount(); i++) {
                 View it = menu.getChildAt(i);
                 it.setPadding(it.getPaddingLeft(), dp(5), it.getPaddingRight(), dp(5));
@@ -891,26 +892,52 @@ public class LauncherActivity extends Activity {
 
     // ---- settings -----------------------------------------------------------------------------------
 
+    /** Settings hub: the quick switches, then one row per section (graphics, controls, driver, FPS, language). */
     private void showSettings() {
         screen = 6;
         LinearLayout c = panel("SETTINGS");
-        // music first, right at the top
         final LinearLayout[] holder = new LinearLayout[1];
         holder[0] = row("MUSIC", cfg.getBool("music") ? "ON" : "OFF", GOLD, () -> {
             boolean on = !cfg.getBool("music");
             cfg.set("music", on ? "1" : "0");
             cfg.save();
-            ((TextView) holder[0].findViewWithTag("value")).setText(on ? "ON" : "OFF");
+            ((TextView) holder[0].findViewWithTag("value")).setText(Strings.tr(on ? "ON" : "OFF"));
             music.setPlaying(on);
         });
         c.addView(holder[0], new LinearLayout.LayoutParams(-1, -2));
         option(c, "FULL SCREEN", "fullscreen", Options.ONOFF, Options.ONOFF_SHOWN);
-        c.addView(row("FPS COUNTER AND FPS LOCK", "", GOLD, this::showFpsSettings), new LinearLayout.LayoutParams(-1, -2));
-        note(c, "FULL SCREEN draws under the camera cut-out and hides the system bars. It is read when you press PLAY. "
-                + "Picture shape (original 16:9, 21:9, stretch) is under GRAPHICS > DISPLAY MODE. Music plays only here in "
-                + "the launcher, never during the game. The intro video is part of the app.");
+        option(c, "DISPLAY MODE", "display_mode", Options.DISPLAY, Options.DISPLAY_SHOWN);
+        c.addView(row("GRAPHICS", ">", GOLD, this::showGraphics), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("CONTROLS", ">", GOLD, this::showControls), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("FPS COUNTER", ">", GOLD, this::showFpsSettings), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("LANGUAGE", ">", GOLD, this::showLanguage), new LinearLayout.LayoutParams(-1, -2));
+        c.addView(row("DRIVER", ">", GOLD, this::showDriver), new LinearLayout.LayoutParams(-1, -2));
+        note(c, "Full screen is read when you press PLAY. Music plays only here in the launcher, never during the game.");
         showPanel(c);
         applyDisplayMode();
+    }
+
+    private void showLanguage() {
+        screen = 8;
+        LinearLayout c = panel("LANGUAGE");
+        // The launcher language changes at once: the screen is drawn again in the new language.
+        c.addView(row("LAUNCHER LANGUAGE", shownValue("ui_language", Strings.UI, Strings.UI_SHOWN), GOLD, () -> {
+            int i = (Arrays.asList(Strings.UI).indexOf(cfg.get("ui_language")) + 1) % Strings.UI.length;
+            cfg.set("ui_language", Strings.UI[i]);
+            cfg.save();
+            Strings.setLanguage(Strings.UI[i]);
+            showLanguage();
+        }), new LinearLayout.LayoutParams(-1, -2));
+        option(c, "GAME LANGUAGE", "game_language", Strings.GAME, Strings.GAME_SHOWN);
+        note(c, "GAME LANGUAGE is the language the game asks the console for; it is read when you press PLAY. The game shows "
+                + "English wherever it has no text for the chosen language.");
+        showPanel(c);
+    }
+
+    /** BACK: the sections opened from SETTINGS return there, everything else returns to the main menu. */
+    private void goBack() {
+        if (screen == 1 || screen == 2 || screen == 3 || screen == 7 || screen == 8) showSettings();
+        else showMain();
     }
 
     private void showFpsSettings() {

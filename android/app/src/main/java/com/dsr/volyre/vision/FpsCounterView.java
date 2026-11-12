@@ -92,16 +92,24 @@ final class FpsCounterView extends View {
     }
 
     private void sample() {
-        final long now = System.nanoTime();
+        // Frames and the time they were counted come from the native side together (sFramesNs): dividing by that time,
+        // not by this timer's, means the irregular polling can no longer show a false drop (30 fps reading 16).
+        final long ns = GameActivity.sFramesNs;
         final long frames = GameActivity.sFrames;
-        if (lastFrames >= 0 && now > lastTime && !GameActivity.sPaused) {
-            double secs = (now - lastTime) / 1e9;
-            int fps = (int) Math.round((frames - lastFrames) / secs);
+        if (GameActivity.sPaused) {
+            lastFrames = -1;
+            return;
+        }
+        if (ns == 0 || ns == lastTime) return;  // nothing new yet
+        if (lastFrames >= 0 && ns > lastTime && frames >= lastFrames) {
+            final double secs = (ns - lastTime) / 1e9;
+            if (secs < 0.2) return;  // too short a window to be accurate: keep counting
+            final int fps = (int) Math.round((frames - lastFrames) / secs);
             shown = Math.max(0, Math.min(999, fps)) + " FPS";
             invalidate();
         }
         lastFrames = frames;
-        lastTime = now;
+        lastTime = ns;
     }
 
     @Override
