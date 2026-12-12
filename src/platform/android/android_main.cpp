@@ -873,6 +873,8 @@ void OnCmd(android_app* app, int32_t cmd) {
         case APP_CMD_TERM_WINDOW:
             LOGI(kTag, "window lost");
             dsr::video::SetNativeWindow(nullptr);
+            /* VOLVISION_DSR_P1_TERM_WINDOW_RELEASE_V1: Enqueue ReleaseSurface so paused render thread drops swapchain immediately */
+            dsr::hle::nvn::GpuEnqueue([] { dsr::hle::nvn::GetBackend().ReleaseSurface(); });
             // Android destroys the window when this handler returns: give the render thread time to drop its swapchain.
             if (!dsr::video::WaitSurfaceReleased(1500)) LOGW(kTag, "render thread did not release the surface in time");
             break;
@@ -913,4 +915,29 @@ extern "C" JNIEXPORT void JNICALL Java_com_dsr_volyre_vision_TextInput_onResult(
     }
     LOGI("swkbd", "text input %s (%zu characters)", ok ? "confirmed" : "cancelled", s.size());
     dsr::platform::DeliverText(ok, s);
+}
+
+/* VOLVISION_DSR_P1_STUDIO_AUDIO_JNI_V1: Internal game audio tap JNI for Volvision Studio screen recorder */
+extern "C" int dsr_audio_tap_start(int gain_pct);
+extern "C" void dsr_audio_tap_stop(void);
+extern "C" int dsr_audio_tap_read(int16_t* dst, int max_samples);
+
+extern "C" JNIEXPORT jboolean JNICALL Java_com_dsr_volyre_vision_GameActivity_nativeStartAudioTap(
+    JNIEnv*, jclass, jint gainPct) {
+    return dsr_audio_tap_start(int(gainPct)) ? JNI_TRUE : JNI_FALSE;
+}
+extern "C" JNIEXPORT void JNICALL Java_com_dsr_volyre_vision_GameActivity_nativeStopAudioTap(JNIEnv*, jclass) {
+    dsr_audio_tap_stop();
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_dsr_volyre_vision_GameActivity_nativeDrainAudioTap(
+    JNIEnv* env, jclass, jshortArray dst, jint maxShorts) {
+    if (!dst || maxShorts <= 0) return 0;
+    const jsize arrLen = env->GetArrayLength(dst);
+    const int cap = std::min<int>(int(maxShorts), int(arrLen));
+    if (cap <= 0) return 0;
+    jshort* ptr = env->GetShortArrayElements(dst, nullptr);
+    if (!ptr) return 0;
+    const int n = dsr_audio_tap_read(reinterpret_cast<int16_t*>(ptr), cap);
+    env->ReleaseShortArrayElements(dst, ptr, 0);
+    return jint(n);
 }

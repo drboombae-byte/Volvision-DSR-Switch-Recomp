@@ -3,6 +3,7 @@
 //
 // Backends: AAudio on Android (blocking writes), or a real-time "null" sink elsewhere.
 #include <algorithm>
+#include <atomic>  // VOLVISION_DSR_P1_AUDIO_TAP_HEADER_V1
 #include <cstdlib>
 #include <condition_variable>
 #include <vector>
@@ -29,6 +30,34 @@ constexpr uint32_t kAudioInUnavailable = 153u | (1u << 9);
 constexpr int kSampleRate = 48000;
 constexpr int kChannels = 2;
 constexpr int32_t kBufferFrames = 3072;  // host stream buffer: at least 64 ms at 48 kHz
+
+/* VOLVISION_DSR_P1_AUDIO_TAP_RING_V1: Lock-free 48 kHz stereo PCM16 capture ring for Volvision Studio */
+constexpr uint32_t kTapCap = 65536u;
+constexpr uint32_t kTapMask = kTapCap - 1u;
+int16_t g_tap_ring[kTapCap];
+std::atomic<uint32_t> g_tap_r{0};
+std::atomic<uint32_t> g_tap_w{0};
+std::atomic<bool> g_tap_on{false};
+std::atomic<int> g_tap_gain_pct{100};
+
+void TapPushStereo(const int16_t* stereo, size_t frames) {
+    if (!g_tap_on.load(std::memory_order_relaxed) || !stereo || frames == 0) return;
+    uint32_t samples = uint32_t(frames * 2u);
+    const uint32_t w = g_tap_w.load(std::memory_order_relaxed);
+    const uint32_t r = g_tap_r.load(std::memory_order_acquire);
+    const uint32_t avail = kTapCap - (w - r);
+    if (samples > avail) samples = avail & ~1u;
+    const int gain = g_tap_gain_pct.load(std::memory_order_relaxed);
+    if (gain == 100) {
+        for (uint32_t i = 0; i < samples; i++) g_tap_ring[(w + i) & kTapMask] = stereo[i];
+    } else {
+        for (uint32_t i = 0; i < samples; i++) {
+            int v = (int(stereo[i]) * gain) / 100;
+            g_tap_ring[(w + i) & kTapMask] = int16_t(std::clamp(v, -32768, 32767));
+        }
+    }
+    g_tap_w.store(w + samples, std::memory_order_release);
+}
 
 // Guest AudioOutBuffer: our layout within the SDK's struct.
 struct GuestBuffer {
@@ -141,6 +170,7 @@ private:
             }
             const size_t frames = b->data_size / (sizeof(int16_t) * size_t(channels_));
             const int16_t* pcm = ToStereo(static_cast<const int16_t*>(b->data), frames);
+            TapPushStereo(pcm, frames);  // VOLVISION_DSR_P1_AUDIO_TAP_PUSH_V1
             Report(pcm, frames);
             Play(pcm, frames);
             written_ += frames;
@@ -444,4 +474,27 @@ HLE_FUNC(_ZN2nn5audio22GetAudioInChannelCountEPKNS0_7AudioInE, int, audio_GetAud
 }
 HLE_FUNC(_ZN2nn5audio22GetAudioInSampleFormatEPKNS0_7AudioInE, int, audio_GetAudioInSampleFormat, (const void*)) {
     return 2;  // SampleFormat_PcmInt16
+}
+
+/* VOLVISION_DSR_P1_AUDIO_TAP_EXPORTS_V1: C exports consumed by android_main.cpp JNI for Volvision Studio */
+extern "C" int dsr_audio_tap_start(int gain_pct) {
+    g_tap_gain_pct.store(std::clamp(gain_pct, 0, 200), std::memory_order_relaxed);
+    g_tap_r.store(0u, std::memory_order_relaxed);
+    g_tap_w.store(0u, std::memory_order_relaxed);
+    g_tap_on.store(true, std::memory_order_release);
+    return 1;
+}
+extern "C" void dsr_audio_tap_stop(void) {
+    g_tap_on.store(false, std::memory_order_release);
+}
+extern "C" int dsr_audio_tap_read(int16_t* dst, int max_samples) {
+    if (!dst || max_samples <= 0) return 0;
+    const uint32_t r = g_tap_r.load(std::memory_order_relaxed);
+    const uint32_t w = g_tap_w.load(std::memory_order_acquire);
+    uint32_t avail = w - r;
+    if (avail > uint32_t(max_samples)) avail = uint32_t(max_samples);
+    avail &= ~1u;
+    for (uint32_t i = 0; i < avail; i++) dst[i] = g_tap_ring[(r + i) & kTapMask];
+    g_tap_r.store(r + avail, std::memory_order_release);
+    return int(avail);
 }

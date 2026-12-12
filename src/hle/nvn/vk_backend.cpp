@@ -443,6 +443,8 @@ public:
                 case CmdType::ClearColor:
                     if (c.mask == 0 || c.index < 0 || c.index >= st_.num_rt) break;
                     if (Image* img = GetImage(st_.rts[c.index], false)) {
+                        /* VOLVISION_DSR_P1_COLOR_GEN_TRACK_V1 */
+                        color_gen_++;
                         Begin();
                         const int layer = st_.rts[c.index].layer, level = st_.rts[c.index].level;
                         if (!IsDepthFormat(img->nvn_format) && !capture_active_) {
@@ -476,6 +478,8 @@ public:
                 case CmdType::ClearTexture:
                     if (c.mask == 0) break;
                     if (Image* img = c.copy ? GetImage(c.copy->dst, false) : nullptr) {
+                        /* VOLVISION_DSR_P1_COLOR_GEN_CLEAR_COPY_V1 */
+                        color_gen_++;
                         Begin();
                         EndRendering();
                         ClearColorImage(*img, c.color, c.kind);
@@ -487,6 +491,8 @@ public:
                     Image* src = GetImage(c.copy->src, true);  // a CPU-written source (video frames) is refreshed
                     Image* dst = GetImage(c.copy->dst, false);
                     if (!src || !dst || src == dst) break;
+                    if (!IsDepthFormat(dst->nvn_format)) color_gen_++;
+                    else depth_gen_++;
                     Begin();
                     EndRendering();
                     CopyImage(*src, c.copy->src_region, *dst, c.copy->dst_region, c.flags);
@@ -1118,6 +1124,21 @@ public:
         capture_items_.clear();
     }
 
+    /* VOLVISION_DSR_P1_VK_RELEASE_SURFACE_V1: Drop swapchain/surface immediately on TERM_WINDOW even when paused */
+    void ReleaseSurface() override {
+        std::lock_guard<std::mutex> lk(m_);
+        if (!device_) {
+            window_ = nullptr;
+            dsr::video::SetSurfaceInUse(false);
+            return;
+        }
+        Drain();
+        if (queue_) vkQueueWaitIdle(queue_);
+        DestroySwapchain(true);
+        window_ = nullptr;
+        dsr::video::SetSurfaceInUse(false);
+    }
+
     void Present(const TexRef& tex) override {
         std::lock_guard<std::mutex> lk(m_);
         if (!EnsureDevice()) return;
@@ -1598,16 +1619,23 @@ private:
                                                                             : std::to_string(int(x)).c_str();
             offered += ' ';
         }
+        /* VOLVISION_DSR_P1_MALI_FIFO_SAFE_V1: Force FIFO on Mali/non-Adreno GPUs when mailbox is requested (prevents Android 16 BLASTBufferQueue NO_BUFFER_AVAILABLE starvation) */
+        const bool is_non_adreno = props_.vendorID != 0x5143;
+        bool forced_fifo = false;
+        if (is_non_adreno && m == VK_PRESENT_MODE_MAILBOX_KHR) {
+            m = VK_PRESENT_MODE_FIFO_KHR;
+            forced_fifo = true;
+        }
         const bool ok = std::find(modes.begin(), modes.end(), m) != modes.end();
         if (!ok) m = VK_PRESENT_MODE_FIFO_KHR;
         if (!present_mode_logged_) {
             present_mode_logged_ = true;
-            LOGI(kTag, "present mode: %s requested, %s used (device offers: %s)", want.c_str(),
+            LOGI(kTag, "present mode: %s requested, %s used%s (vendor 0x%04x, device offers: %s)", want.c_str(),
                  m == VK_PRESENT_MODE_MAILBOX_KHR     ? "mailbox"
                  : m == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate"
                  : m == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "fifo_relaxed"
                                                          : "fifo",
-                 offered.c_str());
+                 forced_fifo ? " [non-Adreno FIFO guard]" : "", props_.vendorID, offered.c_str());
         }
         return m;
     }
@@ -1668,7 +1696,12 @@ private:
                 alpha = a;
                 break;
             }
+        /* VOLVISION_DSR_P1_SWAPCHAIN_COUNT_V1: Keep swapchain at 3 images on Mali/non-Adreno FIFO to prevent 6-buffer BLAST starvation */
+        const VkPresentModeKHR chosen_mode = ChoosePresentMode();
         uint32_t count = std::max(caps.minImageCount, 3u);
+        if (props_.vendorID != 0x5143 && chosen_mode == VK_PRESENT_MODE_FIFO_KHR && caps.minImageCount <= 3u) {
+            count = 3u;
+        }
         if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
 
         VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
@@ -1682,7 +1715,8 @@ private:
         ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ci.preTransform = transform;
         ci.compositeAlpha = alpha;
-        ci.presentMode = ChoosePresentMode();
+        /* VOLVISION_DSR_P1_SWAPCHAIN_CHOSEN_MODE_V1 */
+        ci.presentMode = chosen_mode;
         ci.clipped = VK_TRUE;
         ci.oldSwapchain = swapchain_;
         VkSwapchainKHR sc = VK_NULL_HANDLE;
@@ -3532,6 +3566,33 @@ private:
         return snap;
     }
 
+    /* VOLVISION_DSR_P1_COLOR_SNAPSHOT_FUNC_V1: Snapshot active color render target when a shader self-samples it (New Londo ghosts/refraction/distortion passes) */
+    Image* ColorSnapshot(Image& color, const TexRef& ref) {
+        TexRef snap_ref = ref;
+        snap_ref.addr = ref.addr ^ (1ull << 61);
+        auto it = images_.find(snap_ref.addr);
+        Image* snap = nullptr;
+        if (it != images_.end() && it->second.width == color.width && it->second.height == color.height &&
+            it->second.vk_format == color.vk_format)
+            snap = &it->second;
+        else
+            snap = CreateImage(snap_ref);
+        if (!snap) return nullptr;
+        auto& gen = snapshot_gen_[snap_ref.addr];
+        if (gen != color_gen_ + 1) {
+            EndRendering();
+            CopyImage(color, CopyRegion{}, *snap, CopyRegion{}, 0);
+            snap->written = true;
+            gen = color_gen_ + 1;
+            Transition(color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        }
+        if (snap->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            EndRendering();
+            Transition(*snap, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        return snap;
+    }
+
     // 1x1 stand-in of a dimension: white (missing textures) or opaque black (`black`: placeholders of the wrong
     // dimension, like the game's 16x16 black texture bound where a cube map is sampled).
     Image* Fallback(shader::TexDim dim, bool array, bool black = false) {
@@ -3728,8 +3789,14 @@ private:
                     bt.texture.tex.swizzle[3] = 5;
                     if (!img) return Skip("no stand-in texture");
                 }
-                for (Image* c : colors)
-                    if (c == img) return Skip("texture is also a render target");
+                /* VOLVISION_DSR_P1_USE_COLOR_SNAPSHOT_V1: Snapshot active color target instead of dropping self-sampling ghost/refraction draws */
+                for (size_t ci = 0; ci < colors.size(); ci++) {
+                    if (colors[ci] == img) {
+                        img = ColorSnapshot(*colors[ci], st_.rts[ci]);
+                        if (!img) return Skip("texture is also a render target");
+                        break;
+                    }
+                }
                 if (depth == img) {
                     // Sampling the bound depth buffer (soft particles, fog): read a snapshot copy instead.
                     img = DepthSnapshot(*depth, st_.rts[size_t(st_.num_rt)]);
@@ -4134,10 +4201,12 @@ private:
         // ---- queue the draw: the recorder thread builds its descriptor sets and records it --------------------
         // Qualcomm: the driver's low-resolution depth buffer (8x8 blocks) is wrong when one render pass mixes depth
         // tests of both directions (less / greater): bin-sized white blocks in fog and smoke. A new pass is cheap.
+        /* VOLVISION_DSR_P1_ADRENO_LRZ_EQUAL_SPLIT_V1: Also split Qualcomm LRZ render passes on EQUAL depth test (prevents invisible two-pass fading ghosts/characters) */
         if (depth && st_.depth.depth_test && props_.vendorID == 0x5143) {
             const VkCompareOp op = CompareOp(st_.depth.depth_func);
             const int dir = (op == VK_COMPARE_OP_LESS || op == VK_COMPARE_OP_LESS_OR_EQUAL)         ? 1
                             : (op == VK_COMPARE_OP_GREATER || op == VK_COMPARE_OP_GREATER_OR_EQUAL) ? 2
+                            : (op == VK_COMPARE_OP_EQUAL)                                           ? 3
                                                                                                     : 0;
             if (!rendering_) pass_depth_dir_ = 0;
             if (dir) {
@@ -4302,6 +4371,8 @@ private:
         }
         if (st_.program[0]) pass_vs_addr_ = st_.program[0]->address;
         if (depth && st_.depth.depth_test && st_.depth.depth_write) depth_gen_++;
+        /* VOLVISION_DSR_P1_DRAW_COLOR_GEN_V1 */
+        if (!colors.empty() && st_.program[1] && st_.channel.mask) color_gen_++;
         if (drawn_ == 1) LOGI(kTag, "first draw recorded");
     }
 
@@ -4833,7 +4904,9 @@ private:
             entry = {std::move(key), job};
             // Waiting longer than a few ms costs one hitch the first time an object is seen; skipping the draw instead
             // made the player, armour and textures flash in and out while loading (reported on several GPUs).
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(25);
+            /* VOLVISION_DSR_P1_TRANSLUCENT_PIPELINE_WAIT_V1: Give blended/alpha-tested ghost & phantom pipelines up to 120 ms so they never pop out invisible */
+            const bool is_translucent = (st_.color.blend_enable != 0) || (st_.color.alpha_func != 8);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(is_translucent ? 120 : 25);
             while (!job->done.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
                 std::this_thread::sleep_for(std::chrono::microseconds(100));
             pipeline = FinishCompile(fk.h, entry);
@@ -5409,6 +5482,7 @@ private:
     std::unordered_map<uint64_t, VkDeviceSize> stream_cache_;
     uint64_t upload_hits_ = 0, upload_bytes_ = 0;
     uint64_t depth_gen_ = 0;
+    uint64_t color_gen_ = 0;  // VOLVISION_DSR_P1_COLOR_GEN_FIELD_V1
     int viewports_logged_ = 0;
     int image_binds_logged_ = 0;
     std::set<uint64_t> mismatch_logged_;

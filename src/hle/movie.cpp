@@ -361,11 +361,13 @@ struct DecoderEvents {
     void* error;
 };
 
+/* VOLVISION_DSR_P1_MOVIE_EARLY_RELEASE_STRUCT_V1: Decouple game output IDs from AMediaCodec slots so 17-slot MediaTek decoders never starve */
 struct OutputItem {
     int index;
     int32_t offset, size;
     int64_t time_us;
     uint32_t flags;
+    bool released_early = false;
 };
 
 struct Decoder {
@@ -703,30 +705,62 @@ int DecAcquireOutputBufferIndex(void* self, int* index, int64_t* time_us, uint32
         *index = -1;
         return kFail;
     }
+    /* VOLVISION_DSR_P1_MOVIE_VIRTUAL_ID_ACQ_V1: Allocate lowest unused virtual ID (0..63) so hardware slot reuse never collides with held IDs */
     OutputItem o = d->outputs.front();
     d->outputs.pop_front();
-    d->held[o.index] = o;
+    int vid = o.index;
+    if (d->held.find(vid) != d->held.end()) {
+        for (int cand = 0; cand < 64; cand++) {
+            if (d->held.find(cand) == d->held.end()) {
+                vid = cand;
+                break;
+            }
+        }
+    }
+    d->held[vid] = o;
     d->acquired++;
     d->last_pts = o.time_us;
-    *index = o.index;
+    *index = vid;
     *time_us = o.time_us;
     *flags = o.flags;
     *size = o.size;
     return kOk;
 }
+/* VOLVISION_DSR_P1_MOVIE_EARLY_RELEASE_GET_V1: Read hardware buffer via stored codec index and release immediately once copied/converted */
 int DecGetOutputBuffer(void* self, int index, void* buffer) {
 #if defined(__ANDROID__)
     Decoder* d = Dec(self);
     size_t cap = 0;
     if (index < 0) return kFail;
-    uint8_t* p = d->codec ? AMediaCodec_getOutputBuffer(d->codec, size_t(index), &cap) : nullptr;
-    if (!p) return kFail;
     OutputItem o{};
+    int codec_index = index;
+    bool already_released = false;
     {
         std::lock_guard<std::mutex> lk(d->m);
         auto it = d->held.find(index);
-        if (it != d->held.end()) o = it->second;
+        if (it != d->held.end()) {
+            o = it->second;
+            codec_index = o.index;
+            already_released = o.released_early;
+        }
     }
+    if (already_released || codec_index < 0) return kOk;
+    uint8_t* p = d->codec ? AMediaCodec_getOutputBuffer(d->codec, size_t(codec_index), &cap) : nullptr;
+    if (!p) return kFail;
+    auto release_now = [&]() {
+        bool do_rel = false;
+        {
+            std::lock_guard<std::mutex> lk(d->m);
+            auto it = d->held.find(index);
+            if (it != d->held.end() && !it->second.released_early) {
+                it->second.released_early = true;
+                do_rel = true;
+            }
+        }
+        if (do_rel && d->codec && codec_index >= 0) {
+            AMediaCodec_releaseOutputBuffer(d->codec, size_t(codec_index), false);
+        }
+    };
     // Video into memory the game supplied (output format 3: RGBA, e.g. a texture's storage): convert the
     // decoded NV12 picture (BT.709, limited range) into it. Otherwise hand out the decoder's own buffer.
     BufferState& gb = Buf(buffer);
@@ -811,10 +845,13 @@ int DecGetOutputBuffer(void* self, int index, void* buffer) {
                 gb.offset = 0;
                 gb.size = int(pitch * size_t(h));
             }
+            /* VOLVISION_DSR_P1_MOVIE_EARLY_RELEASE_RET_V1 */
+            release_now();
             return kOk;
         }
     }
     CopyToBuffer(buffer, p + o.offset, size_t(cap) > size_t(o.offset) ? std::min(size_t(o.size), size_t(cap) - size_t(o.offset)) : 0);
+    release_now();
     return kOk;
 #else
     return kFail;
@@ -827,12 +864,19 @@ int DecGetOutputBufferSize(void* self, int* a, int* b) {
 int DecReleaseOutputBufferIndex(void* self, int index) {
 #if defined(__ANDROID__)
     Decoder* d = Dec(self);
+    int codec_index = -1;
+    bool need_release = false;
     {
         std::lock_guard<std::mutex> lk(d->m);
-        d->held.erase(index);
+        auto it = d->held.find(index);
+        if (it != d->held.end()) {
+            codec_index = it->second.index;
+            need_release = !it->second.released_early;
+            d->held.erase(it);
+        }
         d->released++;
     }
-    if (d->codec && index >= 0) AMediaCodec_releaseOutputBuffer(d->codec, size_t(index), false);
+    if (need_release && d->codec && codec_index >= 0) AMediaCodec_releaseOutputBuffer(d->codec, size_t(codec_index), false);
 #endif
     return kOk;
 }

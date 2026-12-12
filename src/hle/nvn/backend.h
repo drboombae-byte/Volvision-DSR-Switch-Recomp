@@ -172,6 +172,8 @@ public:
     virtual void MarkTextureDirty(uint64_t /*addr*/) {}
     virtual void SetTextureFrame(uint64_t /*addr*/, std::shared_ptr<const std::vector<uint8_t>> /*rgba*/, int /*w*/,
                                  int /*h*/) {}
+    // VOLVISION_DSR_P1_BACKEND_RELEASE_SURFACE_V1: Immediately drop Vulkan swapchain/surface on TERM_WINDOW even while paused.
+    virtual void ReleaseSurface() {}
 };
 
 Backend& GetBackend();
