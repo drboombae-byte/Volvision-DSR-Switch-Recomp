@@ -11,8 +11,10 @@ android {
         applicationId 'com.dsr.volyre.vision'
         minSdk 29
         targetSdk 34
-        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-        versionName "1.0.${System.getenv('GITHUB_RUN_NUMBER') ?: '0'}"
+        // VOLVISION_DSR_P2_2_VERSION_V2: Monotonic v2.0.<run> (versionCode 2000+<run>) so new-repo builds always upgrade cleanly over 1.0.x
+        def dsrRunNum = ((System.getenv('GITHUB_RUN_NUMBER') ?: '1').replaceAll(/[^0-9]/, '') ?: '1') as int
+        versionCode(2000 + dsrRunNum)
+        versionName "2.0.${dsrRunNum}"
         ndk {
             abiFilters 'arm64-v8a'
         }
