@@ -76,6 +76,107 @@ void Scanner::Reset() {
     cands_.clear();
     cands_.shrink_to_fit();
     have_ = truncated_ = false;
+    freeze_on_ = false;
+    freeze_max_ = false;
+    freeze_raw_ = 0;
+    freeze_addrs_.clear();
+}
+// VOLVISION_DSR_P2_4_HP_FREEZE_V1: Freeze HP/value or lock to Max HP across scanned candidates
+std::string Scanner::SetFreeze(bool enabled, bool max_mode, double custom_value) {
+    if (!enabled) {
+        freeze_on_ = false;
+        freeze_max_ = false;
+        freeze_addrs_.clear();
+        LOGI(kTag, "hp freeze disabled");
+        return "HP freeze OFF";
+    }
+    freeze_addrs_.clear();
+    if (!cands_.empty()) {
+        const size_t cap = std::min<size_t>(cands_.size(), 16);
+        for (size_t i = 0; i < cap; i++) freeze_addrs_.push_back(cands_[i].addr);
+    }
+    if (freeze_addrs_.empty()) {
+        uintptr_t hb = 0;
+        size_t hs = 0;
+        if (hle::os::GuestHeapRange(&hb, &hs) && hs > 0x855a934 + 8) {
+            const uintptr_t cand = hb + 0x855a934;
+            if (InRegions(cand, 4)) freeze_addrs_.push_back(cand);
+        }
+    }
+    if (freeze_addrs_.empty()) {
+        LOGW(kTag, "hp freeze requested with 0 candidates");
+        return "Scan your HP first (1+ match needed)";
+    }
+    freeze_max_ = max_mode;
+    if (max_mode) {
+        int32_t best = 0;
+        for (uintptr_t a : freeze_addrs_) {
+            if (!InRegions(a, 4)) continue;
+            const int32_t cur = int32_t(Load32(a));
+            if (cur > best) best = cur;
+            for (int off = -0x40; off <= 0x80; off += 4) {
+                const uintptr_t nb = a + off;
+                if (InRegions(nb, 4)) {
+                    const int32_t nv = int32_t(Load32(nb));
+                    if (nv > best && nv < 100000) best = nv;
+                }
+            }
+        }
+        int32_t target_val = best > 0 ? best : int32_t(std::llround(custom_value));
+        if (target_val <= 0) target_val = 999;
+        uint32_t raw_out = 0;
+        if (type_ == Type::kFloat) {
+            const float fv = float(target_val);
+            memcpy(&raw_out, &fv, 4);
+        } else {
+            memcpy(&raw_out, &target_val, 4);
+        }
+        freeze_raw_ = raw_out;
+    } else {
+        uint32_t raw_out = 0;
+        if (custom_value > 0.0) {
+            if (type_ == Type::kFloat) {
+                const float fv = float(custom_value);
+                memcpy(&raw_out, &fv, 4);
+            } else {
+                const int32_t iv = int32_t(std::llround(custom_value));
+                memcpy(&raw_out, &iv, 4);
+            }
+        } else if (InRegions(freeze_addrs_[0], 4)) {
+            raw_out = Load32(freeze_addrs_[0]);
+        }
+        freeze_raw_ = raw_out;
+    }
+    freeze_on_ = true;
+    TickFreeze();
+    char buf[192];
+    int32_t disp_i = 0;
+    memcpy(&disp_i, &freeze_raw_, 4);
+    snprintf(buf, sizeof buf, "HP %s (%d on %zu addr%s)",
+             freeze_max_ ? "MAX LOCKED" : "FROZEN", disp_i, freeze_addrs_.size(),
+             freeze_addrs_.size() == 1 ? "" : "s");
+    LOGI(kTag, "hp freeze active: %s", buf);
+    return buf;
+}
+
+void Scanner::TickFreeze() {
+    if (!freeze_on_ || freeze_addrs_.empty()) return;
+    for (uintptr_t a : freeze_addrs_) {
+        if (!InRegions(a, 4)) continue;
+        uint32_t write_val = freeze_raw_;
+        if (freeze_max_ && type_ == Type::kInt) {
+            const int32_t cur = int32_t(Load32(a));
+            int32_t target = int32_t(freeze_raw_);
+            if (cur > target && cur < 100000) {
+                target = cur;
+                freeze_raw_ = uint32_t(target);
+            }
+            if (cur != target) memcpy(&write_val, &target, 4);
+        }
+        if (Load32(a) != write_val) {
+            memcpy(reinterpret_cast<void*>(a), &write_val, 4);
+        }
+    }
 }
 
 bool Scanner::InRegions(uintptr_t a, size_t len) const {

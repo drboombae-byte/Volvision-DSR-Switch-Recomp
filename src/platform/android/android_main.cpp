@@ -586,6 +586,8 @@ void StartScan(int cmd, int type, int mode, double value) {
             case 3: r = s.Report(); break;
             case 4: r = s.DumpStatics(); break;
             case 5: s.Reset(); r = "scan cleared"; break;
+            // VOLVISION_DSR_P2_4_HP_FREEZE_CMD_V1
+            case 6: r = s.SetFreeze(mode >= 0, mode == 1, value); break;
             default: r = "?"; break;
         }
         {
@@ -676,6 +678,8 @@ void TouchPollThread(android_app* app, jclass cls, jfieldID f_on, jfieldID f_but
             for (auto& x : g_touch_axes) x = 0;
             PublishPad();
         }
+        /* VOLVISION_DSR_P2_4_HP_FREEZE_TICK_V1 */
+        dsr::memscan::Instance().TickFreeze();
         was_on = on;
         usleep(4000);
     }
