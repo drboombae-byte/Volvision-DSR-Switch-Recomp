@@ -278,14 +278,7 @@ public class LauncherActivity extends Activity {
 
     private void buildRail() {
         rail.removeAllViews();
-        if (logoBmp != null) {
-            ImageView iv = new ImageView(this);
-            iv.setImageBitmap(logoBmp);
-            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(k.dp(40), k.dp(40));
-            lp.bottomMargin = k.dp(10);
-            rail.addView(iv, lp);
-        }
+        // VOLVISION_DSR_P2_3_CLEAN_HOME_V1: Removed top-left rail logo, hero banner, chips & studio quick buttons
 
         String[] names = {"Home", "Settings", "Controls", "Studio", "About"};
         int[] icons = {
@@ -352,30 +345,8 @@ public class LauncherActivity extends Activity {
     private View buildHomePage() {
         DsGlassKit.Panel hero = k.scrollPanel("Dark Souls Remastered · Volvision Edition");
 
-        if (bannerBmp != null) {
-            ImageView bv = new ImageView(this);
-            bv.setImageBitmap(bannerBmp);
-            bv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, k.dp(116));
-            blp.bottomMargin = k.dp(10);
-            hero.body.addView(bv, blp);
-        }
-
         boolean hasAccess = Config.hasAccess(this);
         boolean ready = gameFilesFound();
-
-        LinearLayout chips = k.rowLayout();
-        chips.addView(k.chip(ready ? "GAME READY" : "GAME FILES NEEDED",
-                ready ? DsGlassKit.OK : DsGlassKit.EMBER), k.wrap());
-        LinearLayout.LayoutParams c2 = k.wrap();
-        c2.leftMargin = k.dp(6);
-        chips.addView(k.chip(cfg.getStr("fps", "30") + " FPS", DsGlassKit.GOLD_BRIGHT), c2);
-        LinearLayout.LayoutParams c3 = k.wrap();
-        c3.leftMargin = k.dp(6);
-        String drv = cfg.getStr("driver", "system");
-        chips.addView(k.chip("system".equals(drv) ? "System Vulkan" : drv, DsGlassKit.CYAN), c3);
-        hero.body.addView(chips, k.match());
 
         if (!hasAccess) {
             hero.body.addView(k.note("Storage permission is needed to read Download/DSRNative/game/exefs/main and save captures.", 8));
@@ -387,17 +358,6 @@ public class LauncherActivity extends Activity {
                     if (ready) launchGame();
                     else pickGameFolder();
                 }), k.gap(k.match(), 12));
-
-        LinearLayout quick = k.rowLayout();
-        quick.addView(k.button("Controls Studio", false, () -> {
-            tab = TAB_CONTROLS; buildRail(); showPage();
-        }), k.weight(1));
-        LinearLayout.LayoutParams q2 = k.weight(1);
-        q2.leftMargin = k.dp(8);
-        quick.addView(k.button("Volvision Studio", false, () -> {
-            tab = TAB_STUDIO; buildRail(); showPage();
-        }), q2);
-        hero.body.addView(quick, k.gap(k.match(), 8));
 
         if (updateBadge) {
             hero.body.addView(k.button("Update Available (" + updateVer + ") — Tap to Update", false,
@@ -474,10 +434,10 @@ public class LauncherActivity extends Activity {
             cfg.save();
             Toast.makeText(this, "Auto-Tuned: Flagship Adreno (60 FPS · Mailbox · 4x Aniso)", Toast.LENGTH_LONG).show();
         } else {
-            cfg.set("fps", ramMb >= 6000 ? "45" : "30");
+            cfg.set("fps", "60");
             cfg.set("present_mode", "fifo");
-            cfg.set("tex_bias", "0.50");
-            cfg.set("aniso", "2");
+            cfg.set("tex_bias", "0.00");
+            cfg.set("aniso", "4");
             cfg.set("async_pipelines", "1");
             cfg.set("record_thread", "1");
             cfg.set("fast_cores", "1");
