@@ -331,6 +331,15 @@ final class PauseMenuView extends FrameLayout {
                 k.button("Unfreeze / Clear", false, () -> { host.onScan(6, 0, -1, 0); host.onScan(5, 0, 0, 0); })
         ), k.gap(k.match(), 6));
 
+        // VOLVISION_DSR_P2_8_HP_FREEZE_UI_V1
+        col.addView(twoRow(
+                k.button("Freeze HP", true, () -> askNumber("Freeze HP value (0 = current)", false, v -> host.onScan(6, 0, 0, v))),
+                k.button("Max HP Lock", true, () -> host.onScan(6, 0, 1, 0))
+        ), k.gap(k.match(), 6));
+        col.addView(twoRow(
+                k.button("Unfreeze HP", false, () -> host.onScan(6, 0, -1, 0)),
+                k.button("Clear All", false, () -> { host.onScan(6, 0, -1, 0); host.onScan(5, 0, 0, 0); })
+        ), k.gap(k.match(), 6));
         showCard(col, 430);
         removeCallbacks(finderRefresh);
         post(finderRefresh);

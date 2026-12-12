@@ -39,6 +39,10 @@ public:
     std::string Report();      // writes scan_<time>.txt (candidates, neighbourhoods, pointer chains)
     std::string DumpStatics(); // writes main_data_<time>.bin/.txt: the writable image of main
     void Reset();
+    // VOLVISION_DSR_P2_8_HP_FREEZE_V1
+    std::string SetFreeze(bool enabled, bool max_mode, double custom_value);
+    void TickFreeze();
+    bool IsFrozen() const { return freeze_on_; }
     // VOLVISION_DSR_P2_4_HP_FREEZE_V1
     std::string SetFreeze(bool enabled, bool max_mode, double custom_value);
     void TickFreeze();
@@ -58,6 +62,9 @@ private:
     Env env_;
     Type type_ = Type::kInt;
     bool have_ = false, truncated_ = false;
+    bool freeze_on_ = false, freeze_max_ = false;
+    uint32_t freeze_raw_ = 0;
+    std::vector<uintptr_t> freeze_addrs_;
     bool freeze_on_ = false, freeze_max_ = false;
     uint32_t freeze_raw_ = 0;
     std::vector<uintptr_t> freeze_addrs_;
