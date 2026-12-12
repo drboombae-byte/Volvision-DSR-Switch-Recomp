@@ -5,28 +5,58 @@ import android.content.res.AssetFileDescriptor;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
 
 /**
- * Launcher background music (dsrbgm.opus), looped. The launcher starts it when it is in front and pauses it when
- * the app is minimised or the game starts; the game never plays it. Any failure (file missing, no file access,
- * codec trouble) just leaves the launcher silent.
+ * Looped launcher background music (dsrbgm.opus) with low default volume (25%) and Studio BGM ducking.
  */
 final class LauncherMusic {
     static final String NAME = "dsrbgm.opus";
+    private static volatile LauncherMusic sActive;
+    private static int sDuckCount = 0;
+
     private final Context ctx;
+    private final Handler h = new Handler(Looper.getMainLooper());
     private MediaPlayer mp;
-    private boolean prepared = false, wantPlaying = false, failed = false;
+    private boolean wantPlaying = false, failed = false;
+    private float targetVol = 0.25f, currentVol = 0f;
+
+    private final Runnable delayedStart = this::beginFresh;
+    private final Runnable fadeTick = new Runnable() {
+        @Override public void run() {
+            if (!wantPlaying || mp == null || sDuckCount > 0) return;
+            currentVol = Math.min(targetVol, currentVol + Math.max(0.025f, targetVol / 10f));
+            try { mp.setVolume(currentVol, currentVol); } catch (Throwable ignored) { }
+            if (currentVol < targetVol) h.postDelayed(this, 40);
+        }
+    };
 
     LauncherMusic(Context c) {
-        ctx = c.getApplicationContext();
+        this.ctx = c.getApplicationContext();
+        sActive = this;
     }
 
-    /** Download/dsrbgm.opus first (so it can be replaced), then Download/DSRNative, then the copy bundled in the APK. */
+    static synchronized void pushDuck() {
+        sDuckCount++;
+        LauncherMusic m = sActive;
+        if (m != null) m.stopForDuck();
+    }
+
+    static synchronized void popDuck() {
+        if (sDuckCount > 0) sDuckCount--;
+        LauncherMusic m = sActive;
+        if (sDuckCount == 0 && m != null && m.wantPlaying) {
+            m.scheduleFresh();
+        }
+    }
+
+    static synchronized void resetDuck() {
+        sDuckCount = 0;
+    }
+
     @SuppressWarnings("deprecation")
     static File locate(Context c) {
         File[] cands = {
@@ -37,89 +67,90 @@ final class LauncherMusic {
         return null;
     }
 
-    private boolean open() {
-        if (mp != null) return true;
-        if (failed) return false;
-        MediaPlayer p = new MediaPlayer();
+    void setVolume(int percent) {
+        targetVol = Math.max(0f, Math.min(1f, percent / 100f));
+        if (mp != null && sDuckCount == 0) {
+            currentVol = targetVol;
+            try { mp.setVolume(targetVol, targetVol); } catch (Throwable ignored) { }
+        }
+    }
+
+    void setPlaying(boolean play) {
+        wantPlaying = play;
+        if (!play) {
+            stopForDuck();
+            return;
+        }
+        if (failed || sDuckCount > 0 || mp != null) return;
+        scheduleFresh();
+    }
+
+    void start() { setPlaying(true); }
+    void pause() { setPlaying(false); }
+    void stop() { setPlaying(false); }
+
+    private void scheduleFresh() {
+        h.removeCallbacks(delayedStart);
+        h.postDelayed(delayedStart, 260);
+    }
+
+    private void beginFresh() {
+        if (!wantPlaying || failed || mp != null || sDuckCount > 0) return;
         try {
-            p.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
-            File f = locate(ctx);
-            if (f != null) {
-                p.setDataSource(f.getPath());
+            MediaPlayer p = new MediaPlayer();
+            p.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build());
+            p.setLooping(true);
+            File ext = locate(ctx);
+            if (ext != null) {
+                p.setDataSource(ext.getAbsolutePath());
             } else {
-                AssetFileDescriptor afd = ctx.getAssets().openFd(NAME);  // throws when it was not bundled
+                AssetFileDescriptor afd = ctx.getAssets().openFd(NAME);
                 p.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
                 afd.close();
             }
-            p.setLooping(true);
-            p.setVolume(0.8f, 0.8f);
-            p.setOnPreparedListener(m -> {
-                prepared = true;
-                if (wantPlaying) m.start();
+            p.setOnPreparedListener(player -> {
+                if (!wantPlaying || player != mp || sDuckCount > 0) {
+                    try { player.release(); } catch (Throwable ignored) { }
+                    return;
+                }
+                currentVol = 0f;
+                try {
+                    player.setVolume(0f, 0f);
+                    player.start();
+                    h.removeCallbacks(fadeTick);
+                    h.postDelayed(fadeTick, 40);
+                } catch (Throwable ignored) { }
             });
-            p.setOnErrorListener((m, what, extra) -> {
-                failed = true;
+            p.setOnErrorListener((player, what, extra) -> {
                 release();
+                failed = true;
                 return true;
             });
-            p.prepareAsync();
             mp = p;
-            return true;
-        } catch (IOException | RuntimeException e) {
-            failed = true;
-            try {
-                p.release();
-            } catch (RuntimeException ignored) {
-            }
-            return false;
-        }
-    }
-
-    /** Plays while enabled, stops (position kept) otherwise. */
-    void setPlaying(boolean play) {
-        wantPlaying = play;
-        try {
-            if (play) {
-                if (!open()) return;
-                if (prepared && !mp.isPlaying()) mp.start();
-            } else if (mp != null && prepared && mp.isPlaying()) {
-                mp.pause();
-            }
-        } catch (IllegalStateException e) {
+            p.prepareAsync();
+        } catch (Throwable ignored) {
             release();
+            failed = true;
         }
     }
 
-    void pause() {
-        setPlaying(false);
+    private void stopForDuck() {
+        h.removeCallbacks(delayedStart);
+        h.removeCallbacks(fadeTick);
+        MediaPlayer p = mp;
+        mp = null;
+        if (p != null) {
+            try { if (p.isPlaying()) p.stop(); } catch (Throwable ignored) { }
+            try { p.release(); } catch (Throwable ignored) { }
+        }
     }
 
     void release() {
         wantPlaying = false;
-        prepared = false;
-        if (mp != null) {
-            try {
-                mp.release();
-            } catch (RuntimeException ignored) {
-            }
-            mp = null;
-        }
-    }
-
-    /** Copies a bundled asset to the cache folder (used for the intro video). Returns null when not bundled. */
-    static File assetToCache(Context c, String name) {
-        File out = new File(c.getCacheDir(), name);
-        if (out.isFile() && out.length() > 0) return out;
-        try (InputStream in = c.getAssets().open(name); FileOutputStream o = new FileOutputStream(out)) {
-            byte[] buf = new byte[1 << 16];
-            int n;
-            while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
-            return out;
-        } catch (IOException e) {
-            //noinspection ResultOfMethodCallIgnored
-            out.delete();
-            return null;
-        }
+        stopForDuck();
+        if (sActive == this) sActive = null;
     }
 }

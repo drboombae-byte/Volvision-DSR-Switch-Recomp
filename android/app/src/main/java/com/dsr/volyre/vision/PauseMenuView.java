@@ -1,51 +1,60 @@
 package com.dsr.volyre.vision;
 
+import android.app.AlertDialog;
 import android.content.Context;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import java.util.Arrays;
+import java.util.function.DoubleConsumer;
 
 /**
- * In-game pause menu, drawn in the launcher's style (dark panel, serif capitals, bone / gold text). Shown over the
- * paused game: RESUME, touch control options and editor, FPS counter options, performance options, QUIT.
- * Every option is written to settings.txt immediately; the host applies the ones that can change live.
+ * Volvision DSR — MW3-Style Compact Frosted-Glass In-Game Pause Card:
+ *  - Resume, Screenshot + Record/Stop (Volvision Studio live capture),
+ *  - Live FPS Lock, Display Mode, Controller Style, Gyroscope Mode, Touch Camera Sensitivity,
+ *  - FPS Counter toggle, Touch Controls toggle, Edit Controls, Offset Finder, and Confirm Quit.
  */
 final class PauseMenuView extends FrameLayout {
-    private static final int BONE = 0xFFD9D0BC, DIM = 0xFF8C8574, GOLD = 0xFFC9A55C, WARN = 0xFFB0604A;
-
     interface Host {
         void onResume();
+        void onScreenshot();
+        void onToggleRecord();
+        boolean isRecording();
         void onEditControls();
-        void onTouchChanged();      // touch on/off, auto-hide, opacity or size changed
-        void onResetTouchLayout();  // restore the default layout
-        void onFpsChanged();        // an fps_* option changed
-        void onDisplayChanged();    // display_mode changed
-        void onScan(int cmd, int type, int mode, double value);  // offset finder command (see GameActivity.sScanCmd)
+        void onTouchChanged();
+        void onResetTouchLayout();
+        void onFpsChanged();
+        void onDisplayChanged();
+        void onScan(int cmd, int type, int mode, double value);
         void onQuit();
     }
 
+    private static final String[] STYLE_SHORT = {"Android", "Xbox", "PS5", "Switch"};
+    private static final String[] GYRO_SHORT = {"Off", "Always", "Guard"};
+    private static final String[] CURVE_SHORT = {"Linear", "Precision", "Dynamic"};
+
     private final Host host;
-    private final Typeface serif = Typeface.create("serif", Typeface.NORMAL);
+    private final DsGlassKit k;
     private final FrameLayout content;
     private Config cfg;
-    private int screen = 0;
+    private int screen = 0; // 0 = Main card, 1 = Camera/Touch, 2 = Offset Finder
 
     PauseMenuView(Context c, Host host) {
         super(c);
         this.host = host;
-        setBackgroundColor(0x99000000);  // the game stays visible around the small panel
-        setClickable(true);  // swallow touches so nothing reaches the controls underneath
+        this.k = new DsGlassKit(c);
+        setBackgroundColor(0xA6050811);
+        setClickable(true);
         content = new FrameLayout(c);
-        addView(content, new FrameLayout.LayoutParams(-1, -1));
+        addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     void open() {
@@ -58,278 +67,267 @@ final class PauseMenuView extends FrameLayout {
         return true;
     }
 
-    // ---- building blocks (same look as the launcher) -----------------------------------------------------
-
-    private int dp(float v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
-    }
-
-    private TextView label(String s, float sp, int color) {
-        TextView t = new TextView(getContext());
-        t.setText(Strings.tr(s));
-        t.setTextSize(sp);
-        t.setTextColor(color);
-        t.setTypeface(serif);
-        t.setLetterSpacing(0.08f);
-        t.setIncludeFontPadding(false);
-        return t;
-    }
-
-    private void pressable(View v, Runnable action) {
-        v.setOnTouchListener((view, ev) -> {
-            int a = ev.getActionMasked();
-            if (a == MotionEvent.ACTION_DOWN) view.setAlpha(0.55f);
-            else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) view.setAlpha(1f);
-            return false;
-        });
-        v.setOnClickListener(x -> action.run());
-    }
-
-    private TextView menuItem(String s, int color, Runnable action) {
-        TextView t = label(s, 17, color);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(18), dp(7), dp(18), dp(7));
-        pressable(t, action);
-        return t;
-    }
-
-    private LinearLayout row(String name, String value, int valueColor, Runnable action) {
-        LinearLayout r = new LinearLayout(getContext());
-        r.setOrientation(LinearLayout.HORIZONTAL);
-        r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(dp(8), dp(8), dp(8), dp(8));
-        r.addView(label(name, 13, BONE), new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView v = label(value, 13, valueColor);
-        v.setGravity(Gravity.END);
-        v.setTag("value");
-        r.addView(v, new LinearLayout.LayoutParams(-2, -2));
-        if (action != null) pressable(r, action);
-        return r;
-    }
-
-    private void note(LinearLayout col, String s) {
-        TextView t = label(s, 11, DIM);
-        t.setLineSpacing(0, 1.1f);
-        t.setPadding(dp(8), dp(4), dp(8), dp(4));
-        col.addView(t, new LinearLayout.LayoutParams(-1, -2));
-    }
-
-    private LinearLayout panel(String title) {
-        LinearLayout col = new LinearLayout(getContext());
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setPadding(dp(14), dp(12), dp(14), dp(12));
-        TextView t = label(title, 19, BONE);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(0, 0, 0, dp(8));
-        col.addView(t, new LinearLayout.LayoutParams(-1, -2));
-        return col;
-    }
-
-    /** Small bordered panel in the middle: the game stays visible around it, and it grows with new entries (scrolls). */
-    private void show(LinearLayout col, boolean withBack) {
-        if (withBack) {
-            TextView back = menuItem("BACK", BONE, this::showMain);
-            back.setGravity(Gravity.START);
-            back.setPadding(dp(8), dp(2), dp(8), dp(6));
-            col.addView(back, 0, new LinearLayout.LayoutParams(-2, -2));
-        }
-        ScrollView sv = new ScrollView(getContext());
-        sv.setVerticalScrollBarEnabled(false);
-        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        sv.addView(col, new ViewGroup.LayoutParams(-1, -2));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xEE080706);
-        bg.setStroke(Math.max(1, dp(1)), 0x99C9A55C);
-        bg.setCornerRadius(dp(4));
-        sv.setBackground(bg);
-        final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        final int width = Math.min(dp(340), Math.round(dm.widthPixels * 0.62f));
-        final FrameLayout wrap = new FrameLayout(getContext());
-        final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(width, -2, Gravity.CENTER);
-        final int margin = dp(10);
-        lp.setMargins(0, margin, 0, margin);
-        wrap.addView(sv, lp);
-        content.removeAllViews();
-        content.addView(wrap, new FrameLayout.LayoutParams(-1, -1));
-    }
-
-    private void set(String key, String value) {
-        cfg.set(key, value);
-        // The launcher process may have saved other keys meanwhile: write only this one on top of the file.
-        Config fresh = Config.open(getContext());
-        fresh.set(key, value);
-        fresh.save();
-    }
-
-    private void option(LinearLayout col, String name, String key, String[] vals, String[] shown, Runnable changed) {
-        final LinearLayout[] holder = new LinearLayout[1];
-        int i0 = Arrays.asList(vals).indexOf(cfg.get(key));
-        holder[0] = row(name, i0 >= 0 ? shown[i0] : cfg.get(key).toUpperCase(), GOLD, () -> {
-            int i = Arrays.asList(vals).indexOf(cfg.get(key));
-            i = (i + 1) % vals.length;
-            set(key, vals[i]);
-            ((TextView) holder[0].findViewWithTag("value")).setText(Strings.tr(shown[i]));
-            if (changed != null) changed.run();
-        });
-        col.addView(holder[0], new LinearLayout.LayoutParams(-1, -2));
-    }
-
-    // ---- screens -----------------------------------------------------------------------------------------
-
-    private void showMain() {
-        screen = 0;
-        LinearLayout col = new LinearLayout(getContext());
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setPadding(dp(10), dp(12), dp(10), dp(10));
-        TextView title = label("PAUSED", 19, BONE);
-        title.setGravity(Gravity.CENTER);
-        title.setPadding(0, 0, 0, dp(6));
-        col.addView(title);
-        col.addView(menuItem("RESUME", GOLD, host::onResume), new LinearLayout.LayoutParams(-1, -2));
-        col.addView(menuItem("TOUCH CONTROLS", BONE, this::showTouch), new LinearLayout.LayoutParams(-1, -2));
-        col.addView(menuItem("CAMERA", BONE, this::showCamera), new LinearLayout.LayoutParams(-1, -2));
-        col.addView(menuItem("DISPLAY", BONE, this::showDisplay), new LinearLayout.LayoutParams(-1, -2));
-        col.addView(menuItem("FPS COUNTER", BONE, this::showFps), new LinearLayout.LayoutParams(-1, -2));
-        col.addView(menuItem("PERFORMANCE", BONE, this::showPerf), new LinearLayout.LayoutParams(-1, -2));
-        col.addView(menuItem("OFFSET FINDER", BONE, this::showFinder), new LinearLayout.LayoutParams(-1, -2));
-        col.addView(menuItem("QUIT TO LAUNCHER", WARN, host::onQuit), new LinearLayout.LayoutParams(-1, -2));
-        show(col, false);
-    }
-
-    private void showTouch() {
-        screen = 1;
-        LinearLayout c = panel("TOUCH CONTROLS");
-        option(c, "TOUCH CONTROLS", "touch_controls", Options.ONOFF, Options.ONOFF_SHOWN, host::onTouchChanged);
-        option(c, "HIDE WITH CONTROLLER", "touch_auto", Options.ONOFF, Options.ONOFF_SHOWN, host::onTouchChanged);
-        option(c, "OPACITY", "touch_opacity", Options.TOUCH_OPACITY, Options.TOUCH_OPACITY_SHOWN, host::onTouchChanged);
-        option(c, "SIZE", "touch_scale", Options.TOUCH_SCALE, Options.TOUCH_SCALE_SHOWN, host::onTouchChanged);
-        c.addView(row("EDIT LAYOUT", "", GOLD, host::onEditControls), new LinearLayout.LayoutParams(-1, -2));
-        c.addView(row("RESTORE DEFAULT LAYOUT", "", GOLD, () -> {
-            host.onResetTouchLayout();
-            showTouch();
-        }), new LinearLayout.LayoutParams(-1, -2));
-        note(c, "EDIT LAYOUT: drag a control to move it, tap one to select it, then change its size and opacity. "
-                + "With a controller connected the on-screen controls hide by themselves; touching the screen shows them again.");
-        show(c, true);
-    }
-
-    private void showCamera() {
-        screen = 4;
-        LinearLayout c = panel("TOUCH CAMERA");
-        Runnable ch = host::onTouchChanged;
-        option(c, "SENSITIVITY", "cam_sens", Options.CAM_SENS, Options.CAM_SENS_SHOWN, ch);
-        option(c, "HORIZONTAL", "cam_sens_x", Options.CAM_SENS, Options.CAM_SENS_SHOWN, ch);
-        option(c, "VERTICAL", "cam_sens_y", Options.CAM_SENS, Options.CAM_SENS_SHOWN, ch);
-        option(c, "SMOOTHING", "cam_smooth", Options.ONOFF, Options.ONOFF_SHOWN, ch);
-        option(c, "INVERT X", "cam_invert_x", Options.ONOFF, Options.ONOFF_SHOWN, ch);
-        option(c, "INVERT Y", "cam_invert_y", Options.ONOFF, Options.ONOFF_SHOWN, ch);
-        note(c, "Swiping on empty screen space turns the camera: the faster you swipe, the faster it turns, and it stops "
-                + "when your finger stops.");
-        show(c, true);
-    }
-
-    private void showDisplay() {
-        screen = 5;
-        LinearLayout c = panel("DISPLAY");
-        option(c, "DISPLAY MODE", "display_mode", Options.DISPLAY, Options.DISPLAY_SHOWN, host::onDisplayChanged);
-        note(c, "Changes at once. The game draws 16:9: 21:9 and STRETCH scale the finished picture and do not widen "
-                + "the game's own camera or menus.");
-        show(c, true);
-    }
-
-    private void showFps() {
-        screen = 2;
-        LinearLayout c = panel("FPS COUNTER");
-        Runnable ch = host::onFpsChanged;
-        option(c, "SHOW COUNTER", "fps_counter", Options.ONOFF, Options.ONOFF_SHOWN, ch);
-        option(c, "POSITION", "fps_pos", Options.FPS_POS, Options.FPS_POS_SHOWN, ch);
-        option(c, "SIZE", "fps_size", Options.FPS_SIZE, Options.FPS_SIZE_SHOWN, ch);
-        option(c, "COLOR", "fps_color", Options.FPS_COLOR, Options.FPS_COLOR_SHOWN, ch);
-        option(c, "OPACITY", "fps_alpha", Options.FPS_ALPHA, Options.FPS_ALPHA_SHOWN, ch);
-        option(c, "TEXT STYLE", "fps_style", Options.FPS_STYLE, Options.FPS_STYLE_SHOWN, ch);
-        option(c, "BACKGROUND", "fps_bg", Options.ONOFF, Options.ONOFF_SHOWN, ch);
-        option(c, "REFRESH", "fps_interval", Options.FPS_INTERVAL, Options.FPS_INTERVAL_SHOWN, ch);
-        show(c, true);
-    }
-
-    private void showPerf() {
-        screen = 3;
-        LinearLayout c = panel("PERFORMANCE");
-        option(c, "FPS LOCK", "fps", Options.FPS, Options.FPS_SHOWN, host::onFpsChanged);
-        option(c, "FRAME PRESENTATION", "present_mode", new String[] {"mailbox", "fifo", "fifo_relaxed", "immediate"},
-                new String[] {"MAILBOX", "FIFO", "FIFO RELAXED", "IMMEDIATE"}, null);
-        note(c, "FPS LOCK changes at once. FRAME PRESENTATION applies the next time you press PLAY. Only 30, 45 and 60 FPS "
-                + "are offered because the game's timing cannot run any faster in this port.");
-        show(c, true);
-    }
-
-    // ---- offset finder -------------------------------------------------------------------------------------
-
-    private TextView finderStatus;
-    private final Runnable finderRefresh = new Runnable() {
-        @Override
-        public void run() {
-            if (screen != 6 || finderStatus == null) return;
-            finderStatus.setText((GameActivity.sScanBusy ? "WORKING... " : "") + GameActivity.sScanMsg
-                    + "   [" + GameActivity.sScanCount + " ADDRESSES]");
-            postDelayed(this, 300);
-        }
-    };
-
-    private void askNumber(String title, boolean decimal, java.util.function.DoubleConsumer then) {
-        final android.widget.EditText edit = new android.widget.EditText(getContext());
-        edit.setSingleLine(true);
-        edit.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
-                | (decimal ? android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL : 0));
-        new android.app.AlertDialog.Builder(getContext(), android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle(title)
-                .setView(edit)
-                .setPositiveButton(android.R.string.ok, (d, w) -> {
-                    try {
-                        then.accept(Double.parseDouble(edit.getText().toString().trim()));
-                    } catch (NumberFormatException ignored) {
-                    }
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
-    }
-
-    private void showFinder() {
-        screen = 6;
-        LinearLayout c = panel("OFFSET FINDER");
-        finderStatus = label("", 13, GOLD);
-        finderStatus.setPadding(dp(8), dp(4), dp(8), dp(10));
-        c.addView(finderStatus, new LinearLayout.LayoutParams(-1, -2));
-        c.addView(row("FIRST SCAN: WHOLE NUMBER", "", GOLD, () -> askNumber("Value shown in the game (e.g. HP)", false,
-                v -> host.onScan(1, 0, 0, v))), new LinearLayout.LayoutParams(-1, -2));
-        c.addView(row("FIRST SCAN: DECIMAL", "", GOLD, () -> askNumber("Value (decimal)", true,
-                v -> host.onScan(1, 1, 0, v))), new LinearLayout.LayoutParams(-1, -2));
-        c.addView(row("NEXT: NEW VALUE", "", BONE, () -> askNumber("New value", true,
-                v -> host.onScan(2, 0, 0, v))), new LinearLayout.LayoutParams(-1, -2));
-        c.addView(row("NEXT: CHANGED", "", BONE, () -> host.onScan(2, 0, 1, 0)), new LinearLayout.LayoutParams(-1, -2));
-        c.addView(row("NEXT: UNCHANGED", "", BONE, () -> host.onScan(2, 0, 2, 0)), new LinearLayout.LayoutParams(-1, -2));
-        c.addView(row("NEXT: INCREASED", "", BONE, () -> host.onScan(2, 0, 3, 0)), new LinearLayout.LayoutParams(-1, -2));
-        c.addView(row("NEXT: DECREASED", "", BONE, () -> host.onScan(2, 0, 4, 0)), new LinearLayout.LayoutParams(-1, -2));
-        c.addView(row("WRITE REPORT", "", GOLD, () -> host.onScan(3, 0, 0, 0)), new LinearLayout.LayoutParams(-1, -2));
-        c.addView(row("DUMP MAIN DATA", "", BONE, () -> host.onScan(4, 0, 0, 0)), new LinearLayout.LayoutParams(-1, -2));
-        c.addView(row("CLEAR", "", WARN, () -> host.onScan(5, 0, 0, 0)), new LinearLayout.LayoutParams(-1, -2));
-        note(c, "Finds where the game keeps a value (HP, stamina...). 1) Read the number in the game (status screen shows "
-                + "HP), pause, FIRST SCAN with it. 2) Resume, let the number change, pause, NEXT: NEW VALUE with the new "
-                + "number. Repeat until a few addresses are left (UNCHANGED / DECREASED help). 3) WRITE REPORT. The report "
-                + "and the dump are saved in Download/DSRNative/offsets/: send them to the modder. Nothing is written to "
-                + "the game's memory. Use a whole-number value that is not too common (not 0 or 1).");
-        show(c, true);
-        removeCallbacks(finderRefresh);
-        post(finderRefresh);
-    }
-
     boolean onBack() {
         if (screen != 0) {
             showMain();
             return true;
         }
         return false;
+    }
+
+    private void showCard(LinearLayout inner, int widthDp) {
+        content.removeAllViews();
+        LinearLayout card = k.column();
+        card.setBackground(k.fill(DsGlassKit.PANEL_SOLID, 20));
+        card.setPadding(k.dp(16), k.dp(14), k.dp(16), k.dp(14));
+        card.setClickable(true);
+
+        ScrollView sv = k.wrapScrollWithShadows(inner);
+        int maxH = Math.round(getResources().getDisplayMetrics().heightPixels * 0.88f);
+        card.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        int w = Math.min(k.dp(widthDp), Math.round(getResources().getDisplayMetrics().widthPixels * 0.84f));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        content.addView(card, lp);
+        card.post(() -> {
+            if (card.getHeight() > maxH) {
+                ViewGroup.LayoutParams clp = card.getLayoutParams();
+                clp.height = maxH;
+                card.setLayoutParams(clp);
+            }
+        });
+    }
+
+    private View compactTile(String title, String val, int accent, Runnable action) {
+        LinearLayout tile = k.column();
+        tile.setBackground(k.fill(0x1CFFFFFF, 12));
+        tile.setPadding(k.dp(10), k.dp(8), k.dp(10), k.dp(8));
+        tile.addView(k.text(title, 10.5f, 1, DsGlassKit.DIM), k.match());
+        TextView vt = k.text(val, 12.5f, 2, accent);
+        vt.setSingleLine(true);
+        tile.addView(vt, k.gap(k.match(), 2));
+        k.clickable(tile, action);
+        return tile;
+    }
+
+    private LinearLayout twoRow(View left, View right) {
+        LinearLayout r = k.rowLayout();
+        r.addView(left, k.weight(1));
+        LinearLayout.LayoutParams rlp = k.weight(1);
+        rlp.leftMargin = k.dp(8);
+        r.addView(right, rlp);
+        return r;
+    }
+
+    private static int indexOf(String[] arr, String val, int def) {
+        if (val != null) for (int i = 0; i < arr.length; i++) if (arr[i].equals(val)) return i;
+        return def;
+    }
+
+    private void showMain() {
+        screen = 0;
+        removeCallbacks(finderRefresh);
+        LinearLayout col = k.column();
+
+        LinearLayout hdr = k.rowLayout();
+        TextView title = k.title("DARK SOULS REMASTERED", 14.5f);
+        hdr.addView(title, k.weight(1));
+        hdr.addView(k.chip(host.isRecording() ? "REC " + Ds2ScreenRecorder.elapsedText() : "PAUSED",
+                host.isRecording() ? DsGlassKit.EMBER : DsGlassKit.GOLD_BRIGHT), k.wrap());
+        col.addView(hdr, k.match());
+
+        col.addView(k.button("Resume Game", true, host::onResume), k.gap(k.match(), 10));
+
+        // Capture row: Screenshot + Record/Stop
+        View shotBtn = k.button("Screenshot", false, host::onScreenshot);
+        View recBtn = k.button(host.isRecording() ? "Stop Recording" : "Record Video", false, () -> {
+            host.onToggleRecord();
+            postDelayed(this::showMain, 120);
+        });
+        col.addView(twoRow(shotBtn, recBtn), k.gap(k.match(), 8));
+
+        // Live Quick Tiles Row 1: FPS Lock + Display Mode
+        int fpsIdx = indexOf(Options.FPS, cfg.get("fps"), 0);
+        View fpsTile = compactTile("FPS Lock", Options.FPS_SHOWN[fpsIdx], DsGlassKit.GOLD_BRIGHT, () -> {
+            int next = (fpsIdx + 1) % Options.FPS.length;
+            cfg.setStr("fps", Options.FPS[next]);
+            host.onFpsChanged();
+            showMain();
+        });
+        int dispIdx = indexOf(Options.DISPLAY, cfg.get("display_mode"), 2);
+        String dispShort = dispIdx == 0 ? "16:9 Fit" : (dispIdx == 1 ? "21:9 Box" : "Stretch");
+        View dispTile = compactTile("Display Mode", dispShort, DsGlassKit.CYAN, () -> {
+            int next = (dispIdx + 1) % Options.DISPLAY.length;
+            cfg.setStr("display_mode", Options.DISPLAY[next]);
+            host.onDisplayChanged();
+            showMain();
+        });
+        col.addView(twoRow(fpsTile, dispTile), k.gap(k.match(), 8));
+
+        // Live Quick Tiles Row 2: Controller Style + Gyroscope Mode
+        int stIdx = Config.clamp(cfg.getInt("ctrl_style", 0), STYLE_SHORT.length);
+        View styleTile = compactTile("Touch Theme", STYLE_SHORT[stIdx], DsGlassKit.GOLD_BRIGHT, () -> {
+            cfg.setInt("ctrl_style", (stIdx + 1) % STYLE_SHORT.length);
+            host.onTouchChanged();
+            showMain();
+        });
+        int gmIdx = Config.clamp(cfg.getInt("gyro_mode", 0), GYRO_SHORT.length);
+        View gyroTile = compactTile("Gyroscope", GYRO_SHORT[gmIdx], gmIdx > 0 ? DsGlassKit.OK : DsGlassKit.BONE, () -> {
+            cfg.setInt("gyro_mode", (gmIdx + 1) % GYRO_SHORT.length);
+            host.onTouchChanged();
+            showMain();
+        });
+        col.addView(twoRow(styleTile, gyroTile), k.gap(k.match(), 8));
+
+        // Live Quick Tiles Row 3: FPS Counter + Touch Controls
+        boolean fpsOn = cfg.getBool("fps_counter", true);
+        View fpsCntTile = compactTile("FPS Counter", fpsOn ? "ON" : "OFF", fpsOn ? DsGlassKit.OK : DsGlassKit.DIM, () -> {
+            cfg.setBool("fps_counter", !fpsOn);
+            host.onFpsChanged();
+            showMain();
+        });
+        boolean tchOn = cfg.getBool("touch_controls", true);
+        View tchTile = compactTile("Touch Controls", tchOn ? "ON" : "OFF", tchOn ? DsGlassKit.OK : DsGlassKit.DIM, () -> {
+            cfg.setBool("touch_controls", !tchOn);
+            host.onTouchChanged();
+            showMain();
+        });
+        col.addView(twoRow(fpsCntTile, tchTile), k.gap(k.match(), 8));
+
+        // Tools row: Camera & Aim + Edit Controls
+        View aimBtn = k.button("Aim & Camera", false, this::showCameraSub);
+        View editBtn = k.button("Edit Controls", false, host::onEditControls);
+        col.addView(twoRow(aimBtn, editBtn), k.gap(k.match(), 8));
+
+        // Bottom row: Offset Finder + Quit
+        View finderBtn = k.button("Offset Finder", false, this::showFinder);
+        TextView quitBtn = k.button("Quit to Launcher", false, host::onQuit);
+        quitBtn.setTextColor(DsGlassKit.EMBER);
+        col.addView(twoRow(finderBtn, quitBtn), k.gap(k.match(), 8));
+
+        showCard(col, 420);
+    }
+
+    private void showCameraSub() {
+        screen = 1;
+        LinearLayout col = k.column();
+        LinearLayout hdr = k.rowLayout();
+        hdr.addView(k.title("AIM & TOUCH TUNING", 14f), k.weight(1));
+        hdr.addView(k.button("Back", false, this::showMain), k.wrap());
+        col.addView(hdr, k.match());
+
+        col.addView(k.stacked("Camera sensitivity", null,
+                k.slider(50, 400, cfg.getInt("cam_sens", 140), DsGlassKit.PERCENT, v -> {
+                    cfg.setInt("cam_sens", v);
+                    host.onTouchChanged();
+                })), k.gap(k.match(), 6));
+        col.addView(k.stacked("Horizontal (X)", null,
+                k.slider(50, 200, cfg.getInt("cam_sens_x", 100), DsGlassKit.PERCENT, v -> {
+                    cfg.setInt("cam_sens_x", v);
+                    host.onTouchChanged();
+                })), k.match());
+        col.addView(k.stacked("Vertical (Y)", null,
+                k.slider(50, 200, cfg.getInt("cam_sens_y", 90), DsGlassKit.PERCENT, v -> {
+                    cfg.setInt("cam_sens_y", v);
+                    host.onTouchChanged();
+                })), k.match());
+        col.addView(k.stacked("Deadzone compensation", null,
+                k.slider(8, 35, cfg.getInt("cam_deadzone", 22), DsGlassKit.PERCENT, v -> {
+                    cfg.setInt("cam_deadzone", v);
+                    host.onTouchChanged();
+                })), k.match());
+
+        int cv = Config.clamp(cfg.getInt("cam_curve", 1), CURVE_SHORT.length);
+        col.addView(compactTile("Response Curve", CURVE_SHORT[cv], DsGlassKit.GOLD_BRIGHT, () -> {
+            cfg.setInt("cam_curve", (cv + 1) % CURVE_SHORT.length);
+            host.onTouchChanged();
+            showCameraSub();
+        }), k.gap(k.match(), 6));
+
+        col.addView(k.row("1-Euro anti-spike filter", "Prevents high/low sensitivity spikes",
+                k.toggle(cfg.getBool("cam_filter", true), on -> {
+                    cfg.setBool("cam_filter", on == 1);
+                    host.onTouchChanged();
+                })), k.match());
+        col.addView(k.row("Smooth camera glide", null,
+                k.toggle(cfg.getBool("cam_smooth", true), on -> {
+                    cfg.setBool("cam_smooth", on == 1);
+                    host.onTouchChanged();
+                })), k.match());
+        col.addView(k.row("Show action labels", null,
+                k.toggle(cfg.getBool("ctrl_action_labels", true), on -> {
+                    cfg.setBool("ctrl_action_labels", on == 1);
+                    host.onTouchChanged();
+                })), k.match());
+        col.addView(k.button("Reset Touch Layout", false, () -> {
+            host.onResetTouchLayout();
+            showCameraSub();
+        }), k.gap(k.match(), 8));
+
+        showCard(col, 430);
+    }
+
+    // ---- Offset Finder (preserved from DSR) ----
+    private TextView finderStatus;
+    private final Runnable finderRefresh = new Runnable() {
+        @Override public void run() {
+            if (screen != 2 || finderStatus == null) return;
+            finderStatus.setText((GameActivity.sScanBusy ? "WORKING... " : "") + GameActivity.sScanMsg
+                    + "   [" + GameActivity.sScanCount + " ADDRESSES]");
+            postDelayed(this, 300);
+        }
+    };
+
+    private void askNumber(String title, boolean decimal, DoubleConsumer then) {
+        final EditText edit = new EditText(getContext());
+        edit.setSingleLine(true);
+        edit.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED
+                | (decimal ? InputType.TYPE_NUMBER_FLAG_DECIMAL : 0));
+        new AlertDialog.Builder(getContext(), AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle(title)
+                .setView(edit)
+                .setPositiveButton(android.R.string.ok, (d, w) -> {
+                    try { then.accept(Double.parseDouble(edit.getText().toString().trim())); }
+                    catch (NumberFormatException ignored) { }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void showFinder() {
+        screen = 2;
+        LinearLayout col = k.column();
+        LinearLayout hdr = k.rowLayout();
+        hdr.addView(k.title("OFFSET FINDER", 14f), k.weight(1));
+        hdr.addView(k.button("Back", false, this::showMain), k.wrap());
+        col.addView(hdr, k.match());
+
+        finderStatus = k.text("", 12f, 2, DsGlassKit.GOLD_BRIGHT);
+        col.addView(finderStatus, k.gap(k.match(), 6));
+
+        col.addView(twoRow(
+                k.button("First: Int", true, () -> askNumber("Whole number (e.g. HP)", false, v -> host.onScan(1, 0, 0, v))),
+                k.button("First: Float", false, () -> askNumber("Decimal value", true, v -> host.onScan(1, 1, 0, v)))
+        ), k.gap(k.match(), 6));
+        col.addView(twoRow(
+                k.button("Next: Value", false, () -> askNumber("New value", true, v -> host.onScan(2, 0, 0, v))),
+                k.button("Changed", false, () -> host.onScan(2, 0, 1, 0))
+        ), k.gap(k.match(), 6));
+        col.addView(twoRow(
+                k.button("Unchanged", false, () -> host.onScan(2, 0, 2, 0)),
+                k.button("Increased", false, () -> host.onScan(2, 0, 3, 0))
+        ), k.gap(k.match(), 6));
+        col.addView(twoRow(
+                k.button("Decreased", false, () -> host.onScan(2, 0, 4, 0)),
+                k.button("Write Report", true, () -> host.onScan(3, 0, 0, 0))
+        ), k.gap(k.match(), 6));
+        col.addView(twoRow(
+                k.button("Dump Main", false, () -> host.onScan(4, 0, 0, 0)),
+                k.button("Clear", false, () -> host.onScan(5, 0, 0, 0))
+        ), k.gap(k.match(), 6));
+
+        showCard(col, 430);
+        removeCallbacks(finderRefresh);
+        post(finderRefresh);
     }
 }

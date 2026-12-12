@@ -46,8 +46,14 @@ android {
         }
     }
 
+    // VOLVISION_DSR_P2_JAVA17_V1: Java 17 target for Volvision Studio & Media3 ExoPlayer
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
     androidResources {
-        noCompress 'mp4', 'opus'
+        noCompress 'mp4', 'opus', 'mp3'
     }
 
     packaging {
@@ -62,4 +68,9 @@ android {
             version '3.22.1'
         }
     }
+}
+
+// VOLVISION_DSR_P2_MEDIA3_V1: Media3 ExoPlayer 1.4.1 (compileSdk 34 compatible) for Volvision Studio
+dependencies {
+    implementation 'androidx.media3:media3-exoplayer:1.4.1'
 }

@@ -22,3 +22,9 @@
 # Keep line numbers for crash reports, but hide the original source file names.
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# VOLVISION_DSR_P2_STUDIO_KEEP_V1: Keep native audio tap JNI & Studio Media3 classes
+-keepclasseswithmembernames class com.dsr.volyre.vision.GameActivity {
+    native <methods>;
+}
+-keep class androidx.media3.** { *; }
