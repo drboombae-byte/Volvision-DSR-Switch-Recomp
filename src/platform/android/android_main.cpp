@@ -683,7 +683,6 @@ void TouchPollThread(android_app* app, jclass cls, jfieldID f_on, jfieldID f_but
         /* VOLVISION_DSR_P2_4_HP_FREEZE_TICK_V1 */
         dsr::memscan::Instance().TickFreeze();
         /* VOLVISION_DSR_P2_8_HP_FREEZE_TICK_V1 */
-        dsr::memscan::Instance().TickFreeze();
         was_on = on;
         usleep(4000);
     }
