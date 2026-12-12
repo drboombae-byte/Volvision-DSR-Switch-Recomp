@@ -68,6 +68,9 @@ private:
     bool freeze_on_ = false, freeze_max_ = false;
     uint32_t freeze_raw_ = 0;
     std::vector<uintptr_t> freeze_addrs_;
+    bool freeze_on_ = false, freeze_max_ = false;
+    uint32_t freeze_raw_ = 0;
+    std::vector<uintptr_t> freeze_addrs_;
     std::vector<Cand> cands_;
 };
 
