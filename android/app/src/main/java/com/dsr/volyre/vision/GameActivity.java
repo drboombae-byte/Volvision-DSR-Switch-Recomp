@@ -229,7 +229,7 @@ public class GameActivity extends NativeActivity {
         ui.removeCallbacksAndMessages(null);
         if (gyro != null) gyro.stop();
         if (Ds2ScreenRecorder.isRecording()) {
-            try { Ds2ScreenRecorder.stop(); } catch (Throwable ignored) { }
+            try { Ds2ScreenRecorder.stop(this); } catch (Throwable ignored) { }
         }
         if (inputManager != null && deviceListener != null) inputManager.unregisterInputDeviceListener(deviceListener);
         if (overlayAdded) {
@@ -390,7 +390,7 @@ public class GameActivity extends NativeActivity {
     private void toggleRecording() {
         cfg = Config.open(this);
         if (Ds2ScreenRecorder.isRecording()) {
-            Ds2ScreenRecorder.stop();
+            Ds2ScreenRecorder.stop(this);
             updateRecBadge();
             return;
         }
