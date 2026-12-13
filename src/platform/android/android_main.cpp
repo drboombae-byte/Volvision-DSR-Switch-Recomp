@@ -586,10 +586,9 @@ void StartScan(int cmd, int type, int mode, double value) {
             case 3: r = s.Report(); break;
             case 4: r = s.DumpStatics(); break;
             case 5: s.Reset(); r = "scan cleared"; break;
+            case 6: r = s.SetFreeze(mode >= 0, mode == 1, value); break;
             // VOLVISION_DSR_P2_8_HP_FREEZE_CMD_V1
-            case 6: r = s.SetFreeze(mode >= 0, mode == 1, value); break;
             // VOLVISION_DSR_P2_4_HP_FREEZE_CMD_V1
-            case 6: r = s.SetFreeze(mode >= 0, mode == 1, value); break;
             default: r = "?"; break;
         }
         {
